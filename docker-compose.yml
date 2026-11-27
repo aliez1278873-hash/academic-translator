@@ -1,0 +1,53 @@
+# ============================================================================
+# 专业学术文献翻译工具 —— Docker Compose
+# ============================================================================
+# 使用前请先创建 .env 文件（可复制 .env.example）并填入 DEEPSEEK_API_KEY。
+#
+# 启动：docker compose up --build
+# 访问：http://localhost:5173
+#
+# 说明：前端容器使用 Vite preview 提供**生产构建**产物（而非 dev server），
+# 因此启动前会在镜像内执行一次 `npm run build`。
+# ============================================================================
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: academic-translator-backend
+    env_file:
+      - .env
+    environment:
+      # 容器内监听所有网卡，方便前端容器访问
+      HOST: 0.0.0.0
+      PORT: "8000"
+      # 允许来自前端容器的请求
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3).status==200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    container_name: academic-translator-frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "5173:5173"
+    restart: unless-stopped

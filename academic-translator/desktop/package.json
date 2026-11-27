@@ -1,0 +1,79 @@
+{
+  "name": "academic-translator-desktop",
+  "productName": "学术文献翻译工具",
+  "version": "1.3.1",
+  "description": "支持离线英译中、DeepSeek API、PDF 阅读高亮与文献索引的桌面阅读器",
+  "author": "Academic Translator",
+  "license": "MIT",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:backend": "node scripts/build-backend.js",
+    "build:frontend": "node scripts/build-frontend.js",
+    "build:all": "npm run build:frontend && npm run build:backend",
+    "dist": "npm run build:all && electron-builder",
+    "dist:win": "npm run build:all && electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "44.4.3",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.academictranslator.desktop",
+    "productName": "学术文献翻译工具",
+    "copyright": "Copyright © 2026",
+    "directories": {
+      "output": "build/installer",
+      "buildResources": "resources"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "resources/icon.ico",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/backend/academic-translator-server",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.ico",
+      "artifactName": "学术文献翻译工具-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "学术文献翻译工具",
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "language": "2052",
+      "artifactName": "学术文献翻译工具-安装程序-${version}.${ext}"
+    },
+    "compression": "normal",
+    "asar": true
+  }
+}

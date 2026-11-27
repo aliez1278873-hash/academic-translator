@@ -1,0 +1,15 @@
+.note-passage-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; mix-blend-mode: multiply; }
+.note-passage { position: absolute; background: #e3e5e7; border-radius: 2px; }
+.note-pin { position: absolute; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: var(--c-accent-soft); color: var(--c-accent); border: 1px solid currentColor; box-shadow: 0 1px 3px #0002; z-index: 4; cursor: pointer; }
+.note-pin small { position: absolute; right: -3px; top: -4px; font-size: 9px; line-height: 1; background: var(--c-surface); border-radius: 3px; }
+.note-pin:hover, .note-pin:focus-visible { background: var(--c-accent-soft); }
+.reading-note-dialog { margin: auto; width: min(430px, calc(100vw - 28px)); max-height: 90dvh; overflow: auto; padding: 18px; border: 1px solid var(--c-line); border-radius: 12px; background: var(--c-surface); color: var(--c-ink); box-shadow: 0 12px 48px #0002; }
+.reading-note-dialog::backdrop { background: rgb(25 30 40 / .18); }
+.reading-note-dialog header, .reading-note-dialog footer, .note-format { display: flex; align-items: center; gap: 10px; }
+.reading-note-dialog header span, .note-format { font-size: 12px; color: var(--c-ink-muted); }
+.reading-note-dialog blockquote { margin: 14px 0; max-height: 5em; overflow: auto; padding-left: 10px; border-left: 2px solid var(--c-accent); color: var(--c-ink-muted); font: 14px/1.6 var(--font-reading); overflow-wrap: anywhere; }
+.reading-note-dialog select, .reading-note-dialog textarea { border: 1px solid var(--c-line); border-radius: 6px; color: var(--c-ink); background: var(--c-surface); padding: 5px; }
+.reading-note-dialog textarea { display: block; resize: vertical; min-height: 100px; height: min(170px,28vh); width: 100%; margin: 10px 0 14px; padding: 10px; line-height: 1.6; }
+.reading-note-dialog footer { font-size: 12px; }
+
+.note-passage.formula-area { border: 1px solid var(--c-accent); background: transparent; }

@@ -1,0 +1,47 @@
+# ---- 环境与密钥（绝不提交）----
+.env
+.env.local
+.env.*.local
+*.key
+.key_store.json
+backend/.key_store.json
+master.key
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- Node / 前端 ----
+node_modules/
+*.tsbuildinfo
+.vite/
+npm-debug.log*
+yarn-error.log*
+
+# Electron 桌面版构建产物（体积 100MB+，作为 Release 附件分发，不提交进仓库）
+academic-translator/desktop/build/
+academic-translator/desktop/dist/
+academic-translator/desktop/out/
+
+# 说明：不忽略 academic-translator/frontend/dist/ —— 仓库随附已构建好的前端产物，
+# 这样没有 Node 环境也能直接用后端托管静态文件运行。
+# 重新构建请执行：cd academic-translator/frontend && npm run build
+
+# ---- 本地运行产物 / 临时目录 ----
+.npm-cache/
+.tmp/
+run-tmp/
+.pytest-tmp/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
