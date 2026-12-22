@@ -22,7 +22,7 @@ from playwright.sync_api import Page, expect, sync_playwright
 ROOT = Path(__file__).resolve().parent
 URL = os.environ.get("REDESIGN_URL", "http://127.0.0.1:5173")
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-SHOTS = ROOT / "redesign-shots"
+SHOTS = Path(os.environ.get("REDESIGN_SHOTS", ROOT / "redesign-shots"))
 PDF_TRANSLATION = "我们提出了一种注意力机制，用于提高学术文本的翻译准确率。"
 MANUAL_TRANSLATION = "本研究通过对照实验评估了模型的泛化能力。"
 MANUAL_SOURCE = "This study evaluates model generalization through controlled experiments."
@@ -112,8 +112,36 @@ def nav(page: Page, label: str):
     return page.get_by_role("navigation").get_by_role("button", name=re.compile(label)).first
 
 
+def seed_record(page, database, store, key, value, *, append=False):
+    page.evaluate("""([name, storeName, key, value, append]) => new Promise((resolve, reject) => {
+        const open = indexedDB.open(name);
+        open.onupgradeneeded = () => open.result.createObjectStore(storeName);
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction(storeName, 'readwrite');
+          const store = tx.objectStore(storeName);
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onabort = () => { db.close(); reject(tx.error); };
+          if (append) {
+            const read = store.get(key);
+            read.onsuccess = () => store.put([...(read.result ?? []), value], key);
+          } else {
+            store.put(value, key);
+          }
+        };
+    })""", [database, store, key, value, append])
+
+
+def seed_legacy_manual_history(page):
+    seed_record(page, 'keyval-store', 'keyval', 'academic-translator-history-v1', {
+        'id': 'legacy-manual', 'source': 'manual', 'sourceText': MANUAL_SOURCE,
+        'translation': MANUAL_TRANSLATION, 'createdAt': 1700000000000,
+    }, append=True)
+
+
 def main() -> int:
-    SHOTS.mkdir(exist_ok=True)
+    SHOTS.mkdir(parents=True, exist_ok=True)
     page_errors: list[str] = []
     requests: list[dict] = []
     with sync_playwright() as p:
@@ -187,33 +215,18 @@ def main() -> int:
 
             nav(page, "历史").click()
             expect(page.get_by_role("searchbox")).to_be_visible()
-            check("History empty state explains next action", "翻译" in page.locator("aside").inner_text())
+            check("History empty state points to PDF selection", "翻译文献选段后" in page.locator("aside").inner_text())
             page.screenshot(path=str(SHOTS / "05-history-empty.png"))
-
-            nav(page, "文本翻译").click()
-            textarea = page.locator('textarea[data-manual-input="true"]')
-            expect(textarea).to_be_visible()
-            textarea.fill(MANUAL_SOURCE)
-            textarea.press("Control+Enter")
-            expect(page.get_by_text(MANUAL_TRANSLATION, exact=True)).to_be_visible()
-            check("Ctrl+Enter translates manual text", any(item.get("source") == "manual" for item in requests))
-            page.screenshot(path=str(SHOTS / "06-manual-result.png"))
-            request_count = len(requests)
-            textarea.fill("A" * 8001)
-            expect(textarea).to_have_attribute("aria-invalid", "true")
-            textarea.press("Control+Enter")
-            page.wait_for_timeout(250)
-            check("Overlong text cannot bypass the limit via Ctrl+Enter", len(requests) == request_count)
-            textarea.fill(MANUAL_SOURCE)
 
             for width, height in [(1024, 768), (390, 844)]:
                 page.set_viewport_size({"width": width, "height": height})
                 page.wait_for_timeout(120)
-                check(f"Tool panel stays in viewport at {width}px", within_viewport(page, page.locator("aside")))
-                check(f"Manual editor visible at {width}px", within_viewport(page, textarea))
-                page.screenshot(path=str(SHOTS / f"07-manual-{width}.png"))
+                check(f"History panel stays in viewport at {width}px", within_viewport(page, page.locator("aside")))
+                page.screenshot(path=str(SHOTS / f"07-history-{width}.png"))
             page.set_viewport_size({"width": 1400, "height": 900})
 
+            seed_legacy_manual_history(page)
+            page.reload()
             nav(page, "阅读").click()
             page.locator('input[type="file"]').first.set_input_files(str(ROOT / "sample.pdf"))
             expect(page.locator(".textLayer span").first).to_be_visible(timeout=45000)
@@ -252,7 +265,7 @@ def main() -> int:
             expect(page.get_by_role("searchbox")).to_be_visible()
             expect(page.locator("aside").get_by_text(PDF_TRANSLATION, exact=True)).to_be_visible()
             expect(page.locator("aside").get_by_text(MANUAL_TRANSLATION, exact=True).first).to_be_visible()
-            check("Both translations enter local history", True)
+            check("New PDF translation and legacy manual entry appear in local history", True)
             current_only = page.get_by_role("button", name="仅当前文献", exact=True)
             current_only.click()
             expect(page.locator("aside").get_by_text(PDF_TRANSLATION, exact=True)).to_be_visible()

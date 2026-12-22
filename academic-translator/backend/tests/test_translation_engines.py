@@ -1,11 +1,42 @@
 """Exercise production routing with deterministic model boundaries and no external requests."""
 
+import asyncio
 import json
+import threading
 
 import pytest
 
 from app.errors import AppError, ErrorCode
 from app.services import local_engine
+
+
+def test_cancellation_waits_for_current_native_batch(monkeypatch):
+    async def scenario():
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def translate(_text, cancelled):
+            loop.call_soon_threadsafe(started.set)
+            assert cancelled.wait(timeout=2)
+            loop.call_soon_threadsafe(stopped.set)
+            assert release.wait(timeout=2)
+            return "译文"
+
+        monkeypatch.setattr(local_engine, "_translate", translate)
+        task = asyncio.create_task(local_engine.translate_local("A local passage."))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            task.cancel()
+            await asyncio.wait_for(stopped.wait(), timeout=2)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
 
 
 @pytest.fixture
@@ -52,6 +83,27 @@ def test_local_never_calls_api_or_requires_key(client, model_pair):
     assert data["translation"] == "本地 Use $x$."
     assert data["model"] == local_engine.LOCAL_MODEL
     assert len(local_calls) == 1 and cloud.calls == 0
+
+
+@pytest.mark.parametrize("engine", ["api", "local"])
+def test_layout_inline_objects(client, model_pair, engine):
+    payload = {"text": "Use [[F1]] to estimate [[F0]].", "engine": engine}
+    response = client.post("/api/translate/layout-block", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["parts"] == [("云端" if engine == "api" else "本地") + " Use ", 1, " to estimate ", 0, "."]
+    assert response.json()["engine"] == engine
+
+
+@pytest.mark.parametrize("bad", ["", "[[KEEP:1]][[KEEP:1]]", "[[KEEP:1]][[F8]]"])
+def test_layout_rejects_damaged_objects_before_cache(client, model_pair, monkeypatch, bad):
+    cloud, _ = model_pair
+    async def corrupt(self, text, **kwargs):
+        return "错误的译句" + bad, {}
+    payload = {"text": "This object is [[F0]]."}
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud, "translate", corrupt)
+        assert client.post("/api/translate/layout-block", json=payload).status_code != 200
+    assert client.post("/api/translate/layout-block", json=payload).json()["cached"] is False
 
 
 @pytest.mark.parametrize("code", [ErrorCode.NETWORK_ERROR, ErrorCode.UPSTREAM_TIMEOUT])

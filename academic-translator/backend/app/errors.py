@@ -97,7 +97,7 @@ ERROR_CATALOG: dict[ErrorCode, tuple[int, str, bool]] = {
     ),
     ErrorCode.TOKEN_LIMIT: (
         413,
-        "文本超出模型可处理长度，请缩短选中范围后分段翻译。",
+        "译文达到模型输出上限，结果未完成。请缩短选中范围后分段翻译。",
         False,
     ),
     ErrorCode.BAD_RESPONSE: (

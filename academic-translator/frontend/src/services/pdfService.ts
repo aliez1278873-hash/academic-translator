@@ -17,6 +17,11 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 
+function renderingResourceUrl(packageDir: string, outputDir: string): string {
+  const directory = import.meta.env.DEV ? `node_modules/pdfjs-dist/${packageDir}` : outputDir;
+  return new URL(`${import.meta.env.BASE_URL}${directory}/`, window.location.href).href;
+}
+
 /** 打开结果：成功返回文档，失败返回分类后的中文错误。 */
 export type OpenPdfResult =
   | { ok: true; doc: PDFDocumentProxy }
@@ -97,9 +102,9 @@ export async function openPdf(
       password,
       // Some CJK PDFs refer to Adobe's predefined character maps instead of
       // embedding Unicode mappings. Serve the matching pdf.js maps locally.
-      cMapUrl: new URL(import.meta.env.BASE_URL + (import.meta.env.DEV
-        ? 'node_modules/pdfjs-dist/cmaps/' : 'pdf-cmaps/'), window.location.href).href,
+      cMapUrl: renderingResourceUrl('cmaps', 'pdf-cmaps'),
       cMapPacked: true,
+      wasmUrl: renderingResourceUrl('wasm', 'pdf-wasm'),
       // 关闭范围请求相关能力（本地文件用不到）
       disableAutoFetch: false,
       disableStream: false,

@@ -2,7 +2,7 @@
  * 翻译历史（IndexedDB）。
  *
  * 记录：原文、译文、时间、来源（pdf / manual）、论文名称、页码。
- * 点击历史记录可以回到对应 PDF 页面并重新查看译文。
+ * 点击历史记录可重新查看译文，当前 PDF 与记录匹配时可跳到原文页。
  */
 
 import { get, set, update } from 'idb-keyval';
@@ -12,7 +12,7 @@ import { createId } from '../utils';
 
 const STORE_KEY = 'academic-translator-history-v1';
 
-/** 生成 PDF 文档标识：同名同大小的文件视为同一篇文献。 */
+/** 生成旧版记录使用的文件名与大小组合键。 */
 export function makeDocKey(name: string, size: number): string {
   return `${name}::${size}`;
 }
@@ -31,17 +31,12 @@ export async function loadHistory(): Promise<HistoryEntry[]> {
 }
 
 async function changeHistory(change: (entries: HistoryEntry[]) => HistoryEntry[]): Promise<HistoryEntry[]> {
-  let next: HistoryEntry[] | undefined;
-  try {
-    await update<HistoryEntry[]>(STORE_KEY, existing => {
-      next = change(existing ?? []);
-      return next;
-    });
-  } catch {
-    // Keep the current result visible even when browser storage is unavailable.
-    next ??= change(await loadHistory());
-  }
-  return next!;
+  let next: HistoryEntry[] = [];
+  await update<HistoryEntry[]>(STORE_KEY, existing => {
+    next = change(existing ?? []);
+    return next;
+  });
+  return next;
 }
 
 /** 追加一条历史记录，返回更新后的列表（按时间倒序）。 */
@@ -88,21 +83,17 @@ export async function appendHistory(
   });
 }
 
-export async function removeHistoryEntry(id: string, maxEntries: number): Promise<HistoryEntry[]> {
-  return changeHistory(entries => entries.filter(item => item.id !== id).slice(0, maxEntries));
+export async function removeHistoryEntry(id: string): Promise<HistoryEntry[]> {
+  return changeHistory(entries => entries.filter(item => item.id !== id));
 }
 
 export async function clearHistory(): Promise<void> {
-  try {
-    await set(STORE_KEY, []);
-  } catch {
-    // ignore
-  }
+  await set(STORE_KEY, []);
 }
 
 export interface HistoryFilter {
   query?: string;
-  docKey?: string;
+  documentId?: string;
   source?: TranslationSource;
 }
 
@@ -110,7 +101,7 @@ export interface HistoryFilter {
 export function filterHistory(entries: HistoryEntry[], filter: HistoryFilter): HistoryEntry[] {
   const query = filter.query?.trim().toLowerCase();
   return entries.filter((entry) => {
-    if (filter.docKey && entry.docKey !== filter.docKey) return false;
+    if (filter.documentId && entry.documentId !== filter.documentId) return false;
     if (filter.source && entry.source !== filter.source) return false;
     if (!query) return true;
     return (

@@ -68,20 +68,6 @@ export function isMostlyCjk(text: string): boolean {
   return cjk > 0 && latin === 0;
 }
 
-/** 字符统计（区分 CJK 与拉丁词数，用于面板展示）。 */
-export function analyzeText(text: string): {
-  chars: number;
-  charsNoSpace: number;
-  words: number;
-  lines: number;
-} {
-  const chars = text.length;
-  const charsNoSpace = text.replace(/\s/g, '').length;
-  const words = (text.match(/[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*/g) ?? []).length;
-  const lines = text ? text.split('\n').length : 0;
-  return { chars, charsNoSpace, words, lines };
-}
-
 /** 生成用于历史/日志的短摘要。 */
 export function summarize(text: string, limit = 80): string {
   const flat = text.replace(/\s+/g, ' ').trim();
@@ -193,26 +179,6 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** Start the permission-sensitive write in the click handler. ClipboardItem
- * resolves its data later, after translation and Markdown generation finish. */
-export function startClipboardWrite(content: Promise<{ markdown: string; html: string } | undefined>): Promise<boolean> {
-  if (window.isSecureContext && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-    const formats: Record<string,Promise<Blob>> = {};
-    for (const type of ['text/plain','text/html']) {
-      const data=content.then(result=>{
-        if (!result) throw new Error('没有可复制的内容');
-        return new Blob([type==='text/html'?result.html:result.markdown],{type});
-      });
-      void data.catch(()=>{});
-      formats[type]=data;
-    }
-    try {
-      return navigator.clipboard.write([new ClipboardItem(formats)]).then(()=>true,()=>false);
-    } catch { /* Legacy clipboard */ }
-  }
-  return content.then(r=> r ? copyToClipboard(r.markdown) : false,()=>false);
 }
 
 /* ------------------------------------------------------------------ */

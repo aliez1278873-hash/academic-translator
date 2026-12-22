@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppHeader } from './components/Layout/AppHeader';
 import { SidebarNav } from './components/Layout/SidebarNav';
-import { StatusBar } from './components/Layout/StatusBar';
 import { ToastHost } from './components/Layout/ToastHost';
 import { PdfViewer } from './components/PdfViewer/PdfViewer';
-import { TranslationPanel } from './components/TranslationPanel/TranslationPanel';
 import { HistoryPanel } from './components/History/HistoryPanel';
 import { SettingsDialog } from './components/Settings/SettingsDialog';
 import { TranslationPopupHost } from './components/TranslationPopup/TranslationPopupHost';
@@ -37,16 +35,15 @@ export default function App() {
         appearance={appearance} onAppearanceChange={setAppearance} />
       <div className="workspace-body relative flex min-h-0 flex-1">
         <SidebarNav loader={loader} onOpenSettings={() => setSettingsOpen(true)} />
-        {activeTab !== 'reader' && (
-          <aside className="workspace-panel flex min-h-0 shrink-0 flex-col border-r border-line bg-surface" aria-label={activeTab === 'translate' ? '文本翻译面板' : '翻译历史面板'}>
-            {activeTab === 'translate' ? <TranslationPanel /> : <HistoryPanel />}
+        {activeTab === 'history' && (
+          <aside className="workspace-panel flex min-h-0 shrink-0 flex-col border-r border-line bg-surface" aria-label="翻译历史面板">
+            <HistoryPanel />
           </aside>
         )}
         <main id="reading-workspace" className="relative flex min-h-0 min-w-0 flex-1 flex-col" aria-label="文献阅读区">
-          <PdfViewer key={documentId ?? 'empty'} loader={loader} containerRef={containerRef} onOpenPdf={openPdf} onOpenSettings={() => setSettingsOpen(true)} />
+          <PdfViewer key={documentId ?? 'empty'} loader={loader} containerRef={containerRef} onOpenPdf={openPdf} />
         </main>
       </div>
-      <StatusBar onOpenSettings={() => setSettingsOpen(true)} />
       <TranslationPopupHost />
       <ToastHost />
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />

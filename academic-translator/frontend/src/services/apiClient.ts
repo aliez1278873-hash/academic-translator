@@ -271,6 +271,12 @@ export async function translate(
   );
 }
 
+export function translateLayoutBlock(payload: TranslateRequestPayload, options: RequestOptions) {
+  return requestJson<TranslateResponse & { parts: Array<number | string> }>(
+    '/translate/layout-block', { method: 'POST', body: JSON.stringify(payload) }, null, options,
+  );
+}
+
 /** 解析单个 SSE 事件块。 */
 export function parseSseEvent(raw: string): { event: string; data: unknown } | null {
   let event = 'message';

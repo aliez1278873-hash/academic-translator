@@ -83,16 +83,6 @@ export interface TranslationPopup {
   handleId: string | null;
 }
 
-/** 手动翻译面板状态。 */
-export interface ManualPanelState {
-  input: string;
-  status: RequestStatus;
-  phase: TranslationPhase | null;
-  streamingText: string;
-  result: TranslationResult | null;
-  error: AppErrorInfo | null;
-}
-
 export interface ToastMessage {
   id: string;
   kind: 'info' | 'success' | 'error';
@@ -119,9 +109,9 @@ interface AppState {
   saveApiKeyValue: (
     key: string,
     persist?: boolean,
-  ) => Promise<{ ok: boolean; error?: AppErrorInfo }>;
+  ) => Promise<{ ok: true; status: ApiKeyStatus } | { ok: false; error: AppErrorInfo }>;
   testApiKey: (key: string | null) => Promise<{ ok: boolean; message: string; error?: AppErrorInfo }>;
-  toggleApiKeyPersist: (persist: boolean) => Promise<{ ok: boolean; error?: AppErrorInfo }>;
+  toggleApiKeyPersist: (persist: boolean) => Promise<{ ok: true; status: ApiKeyStatus } | { ok: false; error: AppErrorInfo }>;
   removeApiKey: () => Promise<void>;
 
   /* ---- PDF ---- */
@@ -136,6 +126,7 @@ interface AppState {
   setPdfStatus: (status: RequestStatus) => void;
   setPdfError: (error: PdfErrorInfo | null, needsPassword?: boolean) => void;
   requestJumpToPage: (page: number) => void;
+  jumpToPassage: (location: Pick<HistoryEntry, 'pageNumber' | 'documentId' | 'docName'>) => void;
   clearJumpRequest: () => void;
 
   /* ---- 阅读器视图 ---- */
@@ -171,23 +162,16 @@ interface AppState {
   retryPopup: (id: string) => void;
   cancelPopup: (id: string) => void;
 
-  /* ---- 手动翻译 ---- */
-  manual: ManualPanelState;
-  setManualInput: (input: string) => void;
-  clearManual: () => void;
-  translateManual: (options?: { bypassCache?: boolean }) => void;
-  cancelManual: () => void;
-
   /* ---- 历史 ---- */
   history: HistoryEntry[];
   historyQuery: string;
-  historyDocFilter: string | null;
+  historyCurrentDocumentOnly: boolean;
   loadHistoryEntries: () => Promise<void>;
   setHistoryQuery: (query: string) => void;
-  setHistoryDocFilter: (docKey: string | null) => void;
+  setHistoryCurrentDocumentOnly: (enabled: boolean) => void;
   deleteHistoryEntry: (id: string) => Promise<void>;
-  clearAllHistory: () => Promise<void>;
-  /** 把历史记录回填到浮窗（并跳转到对应 PDF 页）。 */
+  clearAllHistory: () => Promise<boolean>;
+  /** 把历史记录回填到浮窗，在文献匹配时跳转。 */
   openHistoryEntry: (entry: HistoryEntry) => void;
 
   /* ---- 缓存 ---- */
@@ -294,7 +278,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const status = await saveApiKey(key, persist);
       set({ apiKeyStatus: status });
-      if (status.persisted) {
+      if (status.delete_pending) {
+        get().pushToast('error', '旧密钥文件删除失败，请在设置中重试。');
+      } else if (status.persisted) {
         get().pushToast('success', 'API Key 已加密保存到本机，下次启动会自动读取，无需重新填写。');
       } else if (persist) {
         // 用户勾了「记住」但没能落盘：必须如实告知，否则用户会以为已经保存好了
@@ -307,7 +293,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         get().pushToast('success', 'API Key 已保存（仅本次运行，重启后需重新填写）。');
       }
       await get().refreshServerStatus();
-      return { ok: true };
+      return { ok: true, status };
     } catch (error) {
       const info = error as AppErrorInfo;
       set({ apiKeyStatus: null });
@@ -329,13 +315,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const status = await toggleApiKeyPersist(persist);
       set({ apiKeyStatus: status });
-      get().pushToast(
-        'success',
-        persist
-          ? '已记住 API Key，下次启动会自动读取。'
-          : '已改为仅本次运行，重启后需要重新填写。',
-      );
-      return { ok: true };
+      if (status.delete_pending) {
+        get().pushToast('error', '旧密钥文件删除失败，请在设置中重试。');
+      } else if (persist && !status.persisted) {
+        get().pushToast('error', '无法加密保存密钥，请查看设置中的原因。');
+      } else {
+        get().pushToast(
+          'success',
+          persist ? '已记住 API Key，下次启动会自动读取。' : '已改为仅本次运行，重启后需要重新填写。',
+        );
+      }
+      return { ok: true, status };
     } catch (error) {
       const info = error as AppErrorInfo;
       return { ok: false, error: info };
@@ -346,10 +336,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const status = await clearApiKey();
       set({ apiKeyStatus: status });
-      get().pushToast(
-        'info',
-        '已清除 API Key（含加密保存的文件）。若 .env 中配置了 DEEPSEEK_API_KEY，仍会继续使用它。',
-      );
+      if (status.delete_pending) {
+        get().pushToast('error', '旧密钥文件删除失败，请在设置中重试。');
+      } else {
+        get().pushToast('info', '已清除本机保存的 API Key。');
+      }
       await get().refreshServerStatus();
     } catch (error) {
       get().pushToast('error', (error as AppErrorInfo).message ?? '清除失败。');
@@ -375,6 +366,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       pdfError: null,
       pdfNeedsPassword: false,
       currentPage: 1,
+      jumpToPage: null,
+      activeTab: get().activeTab === 'parallel' ? 'reader' : get().activeTab,
     }),
 
   setPdfStatus: (status) => set({ pdfStatus: status }),
@@ -386,6 +379,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
 
   requestJumpToPage: (page) => set({ jumpToPage: page }),
+  jumpToPassage: ({ pageNumber, documentId, docName }) => {
+    if (pageNumber == null) return;
+    const { pdfInfo, pdfNeedsPassword, pushToast } = get();
+    if (!documentId) {
+      pushToast('info', '这条旧记录缺少文献标识，无法确认原文位置。');
+      return;
+    }
+    if (pdfInfo?.documentId !== documentId || pdfNeedsPassword) {
+      const target = docName ? `「${docName}」的对应版本` : '对应版本的文献';
+      pushToast('info', `请先打开${target}，再定位原文。`);
+      return;
+    }
+    if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > pdfInfo.pageCount) {
+      pushToast('info', '记录中的原文页码在当前文献中不可用。');
+      return;
+    }
+    set({ jumpToPage: pageNumber, activeTab: 'reader' });
+  },
   clearJumpRequest: () => set({ jumpToPage: null }),
 
   /* ------------------------------------------------------------------ */
@@ -571,106 +582,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   /* ------------------------------------------------------------------ */
-  /* 手动翻译                                                            */
-  /* ------------------------------------------------------------------ */
-  manual: {
-    input: '',
-    status: 'idle',
-    phase: null,
-    streamingText: '',
-    result: null,
-    error: null,
-  },
-
-  setManualInput: (input) => set({ manual: { ...get().manual, input } }),
-
-  clearManual: () => {
-    activeHandles.get('manual')?.abort();
-    activeHandles.delete('manual');
-    set({
-      manual: {
-        input: '',
-        status: 'idle',
-        phase: null,
-        streamingText: '',
-        result: null,
-        error: null,
-      },
-    });
-  },
-
-  translateManual: (options = {}) => {
-    const { manual, settings } = get();
-    const text = manual.input.trim();
-    if (!text) {
-      set({
-        manual: {
-          ...manual,
-          status: 'error',
-          error: {
-            code: 'empty_text',
-            message: '请先输入或粘贴需要翻译的文本。',
-            retryable: false,
-          },
-        },
-      });
-      return;
-    }
-
-    // 取消上一个请求（等同于「重新翻译」时的去重）
-    activeHandles.get('manual')?.abort();
-
-    const update = (patch: Partial<ManualPanelState>) =>
-      set({ manual: { ...get().manual, ...patch } });
-
-    update({
-      status: 'loading',
-      phase: 'checking-cache',
-      error: null,
-      streamingText: '',
-      result: null,
-    });
-
-    const callbacks: TranslationCallbacks = {
-      onPhase: (phase) => update({ phase }),
-      onChunk: (_delta, accumulated) => update({ streamingText: accumulated }),
-      onSuccess: (result) => {
-        activeHandles.delete('manual');
-        update({ status: 'success', phase: 'done', result, streamingText: '', error: null });
-        void persistHistory(result);
-      },
-      onError: (error) => {
-        activeHandles.delete('manual');
-        if (error.code === 'cancelled') {
-          update({ status: 'cancelled', phase: null, streamingText: '' });
-          return;
-        }
-        update({ status: 'error', phase: 'error', error, streamingText: '' });
-      },
-    };
-
-    const handle = startTranslation(
-      { text, source: 'manual', bypassCache: options.bypassCache ?? false,
-        cacheIdentity: cacheIdentityFromStatus(get().serverStatus, settings.translationEngine) },
-      settings,
-      callbacks,
-    );
-
-    activeHandles.set('manual', handle);
-  },
-
-  cancelManual: () => {
-    activeHandles.get('manual')?.abort();
-    activeHandles.delete('manual');
-    set({ manual: { ...get().manual, status: 'cancelled', phase: null, streamingText: '' } });
-  },
-
-  /* ------------------------------------------------------------------ */
   /* 历史                                                                */
   /* ------------------------------------------------------------------ */
   history: [],
   historyQuery: '',
-  historyDocFilter: null,
+  historyCurrentDocumentOnly: false,
 
   loadHistoryEntries: async () => {
     const entries = await loadHistory();
@@ -678,17 +594,27 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setHistoryQuery: (query) => set({ historyQuery: query }),
-  setHistoryDocFilter: (docKey) => set({ historyDocFilter: docKey }),
+  setHistoryCurrentDocumentOnly: (enabled) => set({ historyCurrentDocumentOnly: enabled }),
 
   deleteHistoryEntry: async (id) => {
-    const entries = await removeHistoryEntry(id, get().settings.maxHistoryEntries);
-    set({ history: entries });
+    try {
+      const entries = await removeHistoryEntry(id);
+      set({ history: entries });
+    } catch {
+      get().pushToast('error', '删除翻译历史失败，请重试。');
+    }
   },
 
   clearAllHistory: async () => {
-    await clearHistoryStore();
+    try {
+      await clearHistoryStore();
+    } catch {
+      get().pushToast('error', '清空翻译历史失败，请重试。');
+      return false;
+    }
     set({ history: [] });
     get().pushToast('info', '已清空翻译历史。');
+    return true;
   },
 
   openHistoryEntry: (entry) => {
@@ -753,11 +679,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ),
     });
 
-    // 若有页码则跳转到对应页面
-    if (entry.pageNumber) {
-      get().requestJumpToPage(entry.pageNumber);
-      get().setActiveTab('reader');
-    }
+    get().jumpToPassage(entry);
   },
 
   /* ------------------------------------------------------------------ */
@@ -809,18 +731,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 /* 辅助：写入历史记录                                                  */
 /* ------------------------------------------------------------------ */
 
-async function persistHistory(result: TranslationResult, selection?: TextSelection): Promise<void> {
+async function persistHistory(result: TranslationResult, selection: TextSelection): Promise<void> {
   const state = useAppStore.getState();
   const { maxHistoryEntries } = state.settings;
 
-  const entries = await appendHistory(result, {
-    docKey: selection?.docKey,
-    documentId: selection?.documentId,
-    selectionKey: selection?.selectionKey,
-    markRegions: selection?.markRegions,
-    maxEntries: maxHistoryEntries,
-  });
-  useAppStore.setState({ history: entries });
+  try {
+    const entries = await appendHistory(result, {
+      docKey: selection.docKey,
+      documentId: selection.documentId,
+      selectionKey: selection.selectionKey,
+      markRegions: selection.markRegions,
+      maxEntries: maxHistoryEntries,
+    });
+    useAppStore.setState({ history: entries });
+  } catch {
+    state.pushToast('error', '译文未能保存到历史，仍可从浮窗复制。');
+  }
 }
 
 /* ------------------------------------------------------------------ */

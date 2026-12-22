@@ -7,7 +7,6 @@
 
 import { describe, test, assertEqual, assert, run } from './runner.ts';
 import {
-  analyzeText,
   cleanExtractedText,
   clamp,
   formatBytes,
@@ -66,14 +65,7 @@ describe('cleanExtractedText / cleanSelectionText', () => {
   });
 });
 
-describe('analyzeText / isMostlyCjk', () => {
-  test('统计字符、词数与行数', () => {
-    const stats = analyzeText('Hello world\nsecond line');
-    assertEqual(stats.chars, 23);
-    assertEqual(stats.words, 4);
-    assertEqual(stats.lines, 2);
-  });
-
+describe('isMostlyCjk', () => {
   test('纯中文文本判定为「已是中文」', () => {
     assertEqual(isMostlyCjk('这是一个中文句子'), true);
   });

@@ -138,8 +138,6 @@ export function buildPayload(
       payload.context_after = params.contextAfter.slice(0, settings.contextChars);
     }
   }
-  if (params.docName) payload.doc_name = params.docName;
-  if (params.pageNumber != null) payload.page_number = params.pageNumber;
   if (params.bypassCache) payload.bypass_cache = true;
   return payload;
 }

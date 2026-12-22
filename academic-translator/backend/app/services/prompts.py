@@ -61,8 +61,6 @@ def build_user_prompt(
     *,
     context_before: str = "",
     context_after: str = "",
-    doc_name: str = "",
-    page_number: int | None = None,
     extra_instruction: str = "",
 ) -> str:
     """构造用户消息。
@@ -70,14 +68,6 @@ def build_user_prompt(
     只在确实提供了上下文时才把上下文段落写入 Prompt，避免无意义地增加 token 消耗。
     """
     parts: list[str] = []
-
-    if doc_name or page_number:
-        location: list[str] = []
-        if doc_name:
-            location.append(f"文献名称：{doc_name}")
-        if page_number:
-            location.append(f"页码：第 {page_number} 页")
-        parts.append("【文献位置】" + "，".join(location))
 
     if context_before.strip():
         parts.append(
@@ -102,8 +92,6 @@ def build_messages(
     *,
     context_before: str = "",
     context_after: str = "",
-    doc_name: str = "",
-    page_number: int | None = None,
     extra_instruction: str = "",
 ) -> list[dict[str, str]]:
     """构造完整的 messages 数组。"""
@@ -115,8 +103,6 @@ def build_messages(
                 selected_text,
                 context_before=context_before,
                 context_after=context_after,
-                doc_name=doc_name,
-                page_number=page_number,
                 extra_instruction=extra_instruction,
             ),
         },

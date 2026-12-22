@@ -1,13 +1,8 @@
 """本地密钥加密。
 
 设计定位（务必如实理解）：
-    这是**本地单机**的静态加密。它防的是「明文落盘」带来的意外泄漏：
-      - `grep -r "sk-"` 扫不到密钥；
-      - 误把项目目录传到 Git / 网盘 / 聊天工具时，拿到文件也解不出密钥。
-    它**防不住**已经能读你磁盘、能以你的身份运行程序的攻击者
-    —— 因为解密密钥必须能在同一台机器上被派生出来，这是本地加密的固有上限。
-    若需要抵御本地攻击者，正确做法是改用系统密钥环（Windows DPAPI /
-    macOS Keychain）或干脆只用环境变量。
+    这是本地静态加密，用于防止设置页将 API Key 以明文保存。
+    同时取得密文与解密密钥的人可以解密。默认两份文件位于同一个私有目录。
 
 实现：
     AES-256-GCM（经认证的加密，同时保证机密性与完整性）。
@@ -15,8 +10,7 @@
 
 master_secret 的来源（按优先级）：
     1. 环境变量 DEEPSEEK_KEY_FILE_SECRET（适合 Docker / 需要完全控制密钥的场景）
-    2. 用户配置目录下的随机密钥文件（默认 ~/.academic-translator/master.key，权限 600）
-       放在用户目录而不是项目目录，因此**项目目录可以安全地备份/同步**。
+    2. 随机密钥文件（默认 ~/.academic-translator/master.key，可用 MASTER_KEY_FILE 指定）
 """
 
 from __future__ import annotations
@@ -56,7 +50,7 @@ class CryptoUnavailableError(RuntimeError):
 
 
 def default_master_key_path() -> Path:
-    """master key 文件路径：优先用户配置目录，保证项目目录可安全同步。"""
+    """取自 MASTER_KEY_FILE，缺省时使用用户目录下的 master.key。"""
     override = os.getenv(_MASTER_FILE_ENV, "").strip()
     if override:
         return Path(override).expanduser()

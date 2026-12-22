@@ -1,4 +1,3 @@
-import { collectReadingExcerpts } from '../src/services/readingExcerpts.ts';
 /**
  * 状态、设置与缓存键的单元测试。
  *
@@ -136,6 +135,19 @@ describe('normalizeSettings（设置容错）', () => {
     assertEqual(loaded.theme, 'dark');
   });
 
+  test('旧设置保留有效偏好并忽略摘录导出开关', () => {
+    const preferences = { theme: 'dark', translationEngine: 'local', popupFontSize: 18 };
+    localStorage.setItem('academic-translator-settings-v1', JSON.stringify({
+      ...preferences,
+      exportExcerptTranslations: false,
+    }));
+    const loaded = loadSettings();
+    assertEqual('exportExcerptTranslations' in loaded, false);
+    assertEqual(loaded.theme, preferences.theme);
+    assertEqual(loaded.translationEngine, preferences.translationEngine);
+    assertEqual(loaded.popupFontSize, preferences.popupFontSize);
+  });
+
   test('损坏的 JSON 不会导致抛错', () => {
     localStorage.setItem('academic-translator-settings-v1', '{not json');
     assertEqual(loadSettings(), DEFAULT_SETTINGS);
@@ -227,13 +239,13 @@ describe('buildPayload（只发送必要内容）', () => {
     assertEqual(payload.context_after, 'abcdefghij', '应保留上下文头部的 10 个字符');
   });
 
-  test('附带文献名与页码用于历史关联', () => {
+  test('翻译请求保留选段，文献名与页码只用于本地历史', () => {
     const payload = buildPayload(
       { text: 'Text.', source: 'pdf', docName: 'paper.pdf', pageNumber: 7 },
-      DEFAULT_SETTINGS,
+      { ...DEFAULT_SETTINGS, translationEngine: 'api' },
     );
-    assertEqual(payload.doc_name, 'paper.pdf');
-    assertEqual(payload.page_number, 7);
+    assertEqual(payload.doc_name, undefined);
+    assertEqual(payload.page_number, undefined);
   });
 
   test('重新翻译时设置 bypass_cache', () => {
@@ -254,22 +266,4 @@ test('新安装默认本地翻译，升级保留 API 行为，明确选择可持
     assertEqual(loadSettings().translationEngine, translationEngine);
   }
 });
-test('仅收录当前文献的标记和笔记，重复原文按选区补译', () => {
-  const regions = [{ pageNumber: 1, left: .2, top: .3, width: .1, height: .02 }];
-  const mark = { id: 'mark', excerpt: 'model', color: '#ffff00', regions, selectionKey: '1:5-1:10' };
-  const note = { id: 'note', excerpt: 'loss', text: '记录损失函数', page: 1, top: .4, font: 'sans' as const, size: 16 };
-  const saved = { id: 'h', source: 'pdf' as const, sourceText: 'model', translation: '此处对应的译文',
-    documentId: 'doc-A', selectionKey: mark.selectionKey, pageNumber: 1, createdAt: 1 };
-  const history = [saved, { ...saved, selectionKey: '1:60-1:65', translation: '同页另一处' },
-    { ...saved, documentId: 'doc-B', translation: '同名另一文献' },
-    { ...saved, documentId: undefined, translation: '旧记录' },
-    { ...saved, targetLanguage: 'fr', translation: 'modèle' },
-    { ...saved, sourceText: 'a longer original model paragraph' }];
-  assertEqual(collectReadingExcerpts('doc-A', history, [], []).length, 0);
-  const result = collectReadingExcerpts('doc-A', history, [mark], [note]);
-  assertEqual(result.length, 2);
-  assertEqual(result[0].history, [saved]);
-  assertEqual(result[1].notes, [note.text]);
-});
-
 await run();

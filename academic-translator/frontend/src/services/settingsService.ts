@@ -32,7 +32,6 @@ export function normalizeSettings(raw: unknown): AppSettings {
   const legacyApi = input.translationEngine === undefined && typeof input.protectFormulas === 'boolean';
   return {
     theme,
-    exportExcerptTranslations: bool(input.exportExcerptTranslations, DEFAULT_SETTINGS.exportExcerptTranslations),
     translationEngine: input.translationEngine === 'api' || legacyApi ? 'api' : 'local',
     autoTranslateOnSelect: bool(
       input.autoTranslateOnSelect,
@@ -42,7 +41,6 @@ export function normalizeSettings(raw: unknown): AppSettings {
     sendContext: bool(input.sendContext, DEFAULT_SETTINGS.sendContext),
     contextChars: num(input.contextChars, DEFAULT_SETTINGS.contextChars, 0, 2000),
     popupFontSize: num(input.popupFontSize, DEFAULT_SETTINGS.popupFontSize, 11, 30),
-    panelFontSize: num(input.panelFontSize, DEFAULT_SETTINGS.panelFontSize, 11, 30),
     enableCache: bool(input.enableCache, DEFAULT_SETTINGS.enableCache),
     useStreaming: bool(input.useStreaming, DEFAULT_SETTINGS.useStreaming),
     requestTimeoutMs: num(

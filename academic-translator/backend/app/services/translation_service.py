@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -21,6 +23,7 @@ from app.services.cache import make_cache_key, translation_cache
 from app.services.deepseek_client import DeepSeekClient
 from app.utils.text import (
     ProtectionResult,
+    LAYOUT_FORMULA,
     clean_extracted_text,
     protect_non_translatable,
     restore_protected,
@@ -36,12 +39,11 @@ class TranslationInput:
     text: str
     context_before: str = ""
     context_after: str = ""
-    doc_name: str = ""
-    page_number: int | None = None
     extra_instruction: str = ""
     bypass_cache: bool = False
     protect_formulas: bool = True
     engine: Literal["api", "local"] = "api"
+    layout: bool = False
 
 
 @dataclass
@@ -106,41 +108,35 @@ class TranslationService:
             engine=payload.engine,
             context_before=context_before,
             context_after=context_after,
-            doc_name=payload.doc_name.strip()[:300],
-            page_number=payload.page_number,
             extra_instruction=payload.extra_instruction.strip()[:1000],
             bypass_cache=payload.bypass_cache,
             protect_formulas=payload.protect_formulas,
+            layout=payload.layout,
         )
 
     def build_cache_key(self, data: TranslationInput, protected_text: str, *, local: bool = False) -> str:
-        """缓存键：文本 + 上下文 + 文档 + 页码 + Prompt 版本 + 模型。
-
-        上下文与页码会显著影响译文，因此必须参与缓存键，
-        否则同一句话在不同上下文中会错误复用译文。
-        """
+        """缓存键包含翻译输入、Prompt 版本和模型。"""
         return make_cache_key(
             data.text,
             protected_text,
             data.context_before,
             data.context_after,
-            data.doc_name,
-            str(data.page_number or ""),
             data.extra_instruction,
             PROMPT_VERSION,
             local_engine.LOCAL_MODEL if local else self._settings.deepseek_model,
             local_engine.LOCAL_PROFILE if local else self._settings.translation_profile,
-            "protect" if data.protect_formulas else "raw",
+            "layout-v1" if data.layout else ("protect" if data.protect_formulas else "raw"),
         )
 
 
     async def translate(self, payload: TranslationInput) -> TranslationOutcome:
         meta = {}
-        async for item in self._translate_events(payload, stream=False):
-            if item["event"] == "meta":
-                meta = item["data"]
-            elif item["event"] == "done":
-                return TranslationOutcome(**meta, **item["data"])
+        async with aclosing(self._translate_events(payload, stream=False)) as events:
+            async for item in events:
+                if item["event"] == "meta":
+                    meta = item["data"]
+                elif item["event"] == "done":
+                    return TranslationOutcome(**meta, **item["data"])
         raise AppError(ErrorCode.BAD_RESPONSE, "missing translation result")
 
     def translate_stream(self, payload: TranslationInput) -> AsyncIterator[dict[str, Any]]:
@@ -149,12 +145,13 @@ class TranslationService:
     async def _translate_events(self, payload: TranslationInput, *, stream: bool) -> AsyncIterator[dict[str, Any]]:
         started = time.perf_counter()
         data = self.normalize(payload)
-        protection = protect_non_translatable(data.text, enabled=data.protect_formulas)
+        protection = protect_non_translatable(data.text, enabled=data.protect_formulas, layout=data.layout)
         fallback_reason = ""
         if data.engine == "api":
             try:
-                async for event in self._run_engine(data, protection, started, "api", stream=stream):
-                    yield event
+                async with aclosing(self._run_engine(data, protection, started, "api", stream=stream)) as events:
+                    async for event in events:
+                        yield event
                 return
             except AppError as exc:
                 if exc.code not in (ErrorCode.NETWORK_ERROR, ErrorCode.UPSTREAM_TIMEOUT):
@@ -163,8 +160,9 @@ class TranslationService:
                 if not local_engine.local_model_available():
                     exc.user_message += " 本地备用模型也未就绪。"
                     raise
-        async for event in self._run_engine(data, protection, started, "local", stream=stream, fallback_reason=fallback_reason):
-            yield event
+        async with aclosing(self._run_engine(data, protection, started, "local", stream=stream, fallback_reason=fallback_reason)) as events:
+            async for event in events:
+                yield event
 
     async def _run_engine(
         self, data: TranslationInput, protection: ProtectionResult, started: float,
@@ -193,7 +191,7 @@ class TranslationService:
                 yield {"event": "chunk", "data": {"text": translation}}
         else:
             kwargs = dict(context_before=data.context_before, context_after=data.context_after,
-                          doc_name=data.doc_name, page_number=data.page_number, extra_instruction=data.extra_instruction)
+                          extra_instruction=data.extra_instruction)
             if local:
                 raw = await local_engine.translate_local(protection.text)
             elif not stream:
@@ -201,20 +199,24 @@ class TranslationService:
             else:
                 pieces = []
                 pending = ""
-                async for delta, chunk_usage in self._client.translate_stream(protection.text, **kwargs):
-                    if chunk_usage:
-                        usage = chunk_usage
-                    if delta:
-                        pieces.append(delta)
-                        safe, pending = restore_partial(pending + delta, protection.placeholders)
-                        if safe:
-                            yield {"event": "chunk", "data": {"text": safe}}
+                async with aclosing(self._client.translate_stream(protection.text, **kwargs)) as stream_events:
+                    async for delta, chunk_usage in stream_events:
+                        if chunk_usage:
+                            usage = chunk_usage
+                        if delta:
+                            pieces.append(delta)
+                            safe, pending = restore_partial(pending + delta, protection.placeholders)
+                            if safe:
+                                yield {"event": "chunk", "data": {"text": safe}}
                 tail, _ = restore_partial(pending, protection.placeholders, flush=True)
                 if tail:
                     yield {"event": "chunk", "data": {"text": tail}}
                 raw = "".join(pieces)
 
             translation = restore_protected(raw, protection.placeholders)
+            if data.layout and (Counter(LAYOUT_FORMULA.findall(translation)) != Counter(LAYOUT_FORMULA.findall(data.text))
+                                or "[[F" in LAYOUT_FORMULA.sub("", translation)):
+                raise AppError(ErrorCode.BAD_RESPONSE, "公式标识有遗漏、重复或损坏")
             if not validate_protected(raw, translation, protection):
                 error = AppError(ErrorCode.BAD_RESPONSE, "protected content changed or missing")
                 error.user_message = "译文未完整保留图号、公式或引用，已停止显示和缓存。请点击重新翻译。"

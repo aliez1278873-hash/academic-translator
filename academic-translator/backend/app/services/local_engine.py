@@ -7,8 +7,11 @@ import os
 import re
 import sys
 import threading
+from contextlib import suppress
 from importlib.util import find_spec
 from pathlib import Path
+
+from anyio import CancelScope
 
 from app.errors import AppError, ErrorCode
 from app.utils.text import SENT_CLOSE, SENT_OPEN
@@ -108,7 +111,12 @@ def _translate(text: str, cancelled: threading.Event) -> str:
 
 async def translate_local(text: str) -> str:
     cancelled = threading.Event()
+    worker = asyncio.create_task(asyncio.to_thread(_translate, text, cancelled))
     try:
-        return await asyncio.to_thread(_translate, text, cancelled)
-    finally:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
         cancelled.set()
+        # 当前原生推理批次只能自行结束。结束前仍占用翻译许可。
+        with CancelScope(shield=True), suppress(Exception):
+            await asyncio.shield(worker)
+        raise

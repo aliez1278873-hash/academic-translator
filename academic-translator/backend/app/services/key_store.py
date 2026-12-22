@@ -5,9 +5,8 @@
   永远拿不回明文。
 - 通过设置页提交的 Key 默认会**加密保存到磁盘**，重启后自动解密读取，
   因此不需要每次启动都重新填写。
-- 磁盘上只保存密文（AES-256-GCM，见 utils/crypto.py），明文绝不落盘。
-  如实说明：这是**本地静态加密**，能防「明文落盘 / grep 扫到 / 误传项目目录」，
-  但防不住已经能读你磁盘的人（解密密钥必须能在本机派生）。详见 README。
+- 保存 API Key 时写入 AES-256-GCM 密文（见 utils/crypto.py）。
+  能同时取得密文与解密密钥的人可以解密。默认两份文件位于同一个私有目录。
 - 若设置 `PERSIST_API_KEY=0`，则退回「只存内存」的旧行为。
 - 若设置了环境变量 `DEEPSEEK_API_KEY`，它始终优先于磁盘上的 Key，
   适合 CI / Docker 等场景。
@@ -36,7 +35,7 @@ def default_store_file() -> Path:
     默认放在**用户目录**（与 master.key 同处一个私有目录），原因：
       - 打包成独立软件后，程序目录可能是只读的（Program Files），不能写；
       - 用户目录天然按用户隔离，多用户互不影响；
-      - 与项目目录解耦，项目目录仍可安全同步。
+      - 与程序目录解耦，升级或重新安装程序不依赖原程序目录。
     可用环境变量 KEY_STORE_FILE 覆盖。
     """
     override = os.getenv("KEY_STORE_FILE", "").strip()
@@ -77,6 +76,7 @@ class ApiKeyStore:
         self._runtime_key: str = ""
         self._persisted: bool = False
         self._saved_at: float | None = None
+        self._delete_pending: bool = False
         self._cipher: KeyCipher | None = None
         self._cipher_error: str = ""
         """加密器本身的问题（例如缺少 cryptography）。"""
@@ -178,9 +178,11 @@ class ApiKeyStore:
             # 仅用于界面回显，不含明文信息
             "hint": mask_key(key),
             "_comment": (
-                "此文件由学术文献翻译工具自动生成，内容为 AES-256-GCM 密文。"
-                "解密密钥存放在你的用户目录（默认 ~/.academic-translator/master.key），"
-                "不在本目录中，因此本目录可以安全备份或同步。"
+                "此文件由学术文献翻译工具自动生成，保存 AES-256-GCM 密文。"
+                "默认密文和主密钥同在 ~/.academic-translator/。"
+                "KEY_STORE_FILE 可指定密文位置。MASTER_KEY_FILE 可指定主密钥文件位置，"
+                "设置 DEEPSEEK_KEY_FILE_SECRET 时优先使用该值。"
+                "请勿一起分享密文和对应的主密钥或解密密钥值。"
             ),
         }
 
@@ -200,12 +202,13 @@ class ApiKeyStore:
         self._saved_at = payload["saved_at"]
         return True
 
-    def _delete_persisted(self) -> None:
+    def _delete_persisted(self) -> bool:
         try:
-            if self._store_file.is_file():
-                self._store_file.unlink()
+            self._store_file.unlink(missing_ok=True)
         except OSError as exc:
             logger.warning("无法删除 Key 文件：%s", safe_exc_text(exc))
+            return False
+        return True
 
     # ------------------------------------------------------------------
     # 对外接口
@@ -237,31 +240,18 @@ class ApiKeyStore:
         cleaned = (key or "").strip()
         with self._lock:
             self._runtime_key = cleaned
-
-        if not persistence_enabled():
-            with self._lock:
-                self._persisted = False
-            return False
-
-        if not cleaned:
-            self._delete_persisted()
-            with self._lock:
+            if not cleaned or not persist:
+                self._delete_pending = not self._delete_persisted()
                 self._persisted = False
                 self._saved_at = None
-            return False
+                return False
 
-        if not persist:
-            # 用户选择「仅本次使用」：不落盘，并把之前保存的删掉以免混淆
-            self._delete_persisted()
-            with self._lock:
-                self._persisted = False
+            self._persisted = self._write_persisted(cleaned)
+            if self._persisted:
+                self._delete_pending = False
+            else:
                 self._saved_at = None
-            return False
-
-        ok = self._write_persisted(cleaned)
-        with self._lock:
-            self._persisted = ok
-        return ok
+            return self._persisted
 
     def clear_key(self) -> None:
         """清除 Key（内存与磁盘）。"""
@@ -269,7 +259,12 @@ class ApiKeyStore:
             self._runtime_key = ""
             self._persisted = False
             self._saved_at = None
-        self._delete_persisted()
+            self._delete_pending = not self._delete_persisted()
+
+    def is_delete_pending(self) -> bool:
+        """最近一次删除失败，之前的密钥文件可能仍在磁盘。"""
+        with self._lock:
+            return self._delete_pending
 
     def is_configured(self) -> bool:
         return bool(self.get_effective_key())
@@ -324,6 +319,7 @@ class ApiKeyStore:
             self._runtime_key = ""
             self._persisted = False
             self._saved_at = None
+            self._delete_pending = False
         self._cipher = None
         self._cipher_error = ""
         self._load_persisted()

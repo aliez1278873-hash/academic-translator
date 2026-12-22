@@ -7,34 +7,46 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { TextLayer, PDFPageProxy } from 'pdfjs-dist';
-import { FormulaBox } from './FormulaBox';
 import { PageMarks } from './PageMarks';
 import { NotePins } from './ReadingNotes';
 import type { ReadingNote } from '../../services/readingNotes';
 import type { ReadingMark } from '../../services/readingMarks';
+import { TranslationPane } from './TranslationPane';
+import { useAppStore } from '../../stores/useAppStore';
+import type { Box } from '../../services/pageLayout';
 
 interface PdfPageProps {
   page: PDFPageProxy | null;
   pageNumber: number;
   scale: number;
+  parallel?: boolean;
   /** 由外部提供的容器 ref 回调，供滚动定位。 */
   onMount?: (pageNumber: number, element: HTMLDivElement | null) => void;
   marks: ReadingMark[];
   notes: ReadingNote[];
-  onBox?: (note: ReadingNote) => void;
   onOpenNotes: (notes: ReadingNote[]) => void;
   onRemoveMark: (id: string) => Promise<void>;
 }
 
-export function PdfPage({ page, pageNumber, scale, onMount, marks, notes, onBox, onOpenNotes, onRemoveMark }: PdfPageProps) {
+export function PdfPage({ page, pageNumber, scale, parallel, onMount, marks, notes, onOpenNotes, onRemoveMark }: PdfPageProps) {
+  const doc=useAppStore(s=>s.pdfDoc);
+  const documentId=useAppStore(s=>s.pdfInfo?.documentId);
+  const [located,setLocated]=useState<Box|null>(null);
+  const [painted,setPainted]=useState<{page:PDFPageProxy;scale:number}|null>(null);
+  useEffect(()=>{
+    if (!located) return;
+    const timer=window.setTimeout(()=>setLocated(null),1400);
+    return ()=>window.clearTimeout(timer);
+  },[located]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const textLayerInstance = useRef<TextLayer | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
-  const [size, setSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const size = page?.getViewport({ scale }) ?? {width:0,height:0};
   const [ready, setReady] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [renderAttempt,setRenderAttempt]=useState(0);
 
   useLayoutEffect(() => {
     onMount?.(pageNumber, containerRef.current);
@@ -46,7 +58,6 @@ export function PdfPage({ page, pageNumber, scale, onMount, marks, notes, onBox,
     let cancelled = false;
 
     const viewport = page.getViewport({ scale });
-    setSize({ width: viewport.width, height: viewport.height });
 
     const canvas = canvasRef.current;
     const textLayerDiv = textLayerRef.current;
@@ -82,6 +93,7 @@ export function PdfPage({ page, pageNumber, scale, onMount, marks, notes, onBox,
     const renderTask = page.render({
       canvas,
       canvasContext: context,
+      recordOperations: !!parallel,
       viewport,
       ...(outputScale !== 1
         ? { transform: [outputScale, 0, 0, outputScale, 0, 0] }
@@ -93,6 +105,7 @@ export function PdfPage({ page, pageNumber, scale, onMount, marks, notes, onBox,
       try {
         await renderTask.promise;
         if (cancelled) return;
+        setPainted({page,scale});
 
         // 文本层：用 pdf.js 官方 TextLayer 渲染，保证选中行为与官方阅读器一致
         const textContent = await page.getTextContent();
@@ -128,10 +141,10 @@ export function PdfPage({ page, pageNumber, scale, onMount, marks, notes, onBox,
       textLayerInstance.current?.cancel();
       textLayerInstance.current = null;
     };
-  }, [page, scale]);
+  }, [page, scale,renderAttempt]);
 
   return (
-    <div
+    <><div
       ref={containerRef}
       data-page-number={pageNumber}
       className="pdf-page relative mx-auto bg-white shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
@@ -141,6 +154,8 @@ export function PdfPage({ page, pageNumber, scale, onMount, marks, notes, onBox,
       }}
     >
       <canvas ref={canvasRef} className="block" />
+      {parallel && located && <div className="source-location" style={{left:located.x*scale,top:located.y*scale,
+        width:located.w*scale,height:located.h*scale}}/>}
 
       {/* pdf.js 文本层：透明文字覆盖层，负责文本选择 */}
       <div
@@ -164,7 +179,6 @@ export function PdfPage({ page, pageNumber, scale, onMount, marks, notes, onBox,
       {ready && <NotePins notes={notes} width={size.width} height={size.height} pageNumber={pageNumber}
         layer={textLayerRef.current} onOpen={onOpenNotes} />}
 
-      {ready && onBox && <FormulaBox pageNumber={pageNumber} onSelect={onBox}/>}
 
       {renderError && (
         <div className="absolute inset-0 flex items-center justify-center bg-surface/80 text-sm text-danger">
@@ -181,5 +195,10 @@ export function PdfPage({ page, pageNumber, scale, onMount, marks, notes, onBox,
         </div>
       )}
     </div>
+    {parallel && renderError ? <div className="translation-slot paper-status" style={{width:size.width,height:size.height}}>
+      第 {pageNumber} 页渲染失败。<button className="paper-action" onClick={()=>setRenderAttempt(n=>n+1)}>重试本页</button>
+    </div> : parallel && page && doc && documentId && <TranslationPane key={documentId+':'+page.pageNumber} doc={doc} documentId={documentId} page={page}
+      scale={scale} onLocate={b=>setLocated({...b})} layer={textLayerRef.current}
+      source={ready && painted?.page===page && painted.scale===scale ? canvasRef.current : null}/>}</>
   );
 }

@@ -26,10 +26,6 @@ export function createNote(selection: TextSelection): ReadingNote {
   return { id: createId('note'), page: anchor.pageNumber, top: anchor.top, regions: selection.markRegions,
     selectionKey: selection.selectionKey, excerpt: selection.text, text: '', font: 'sans', size: 16 };
 }
-export function createAreaNote(region: MarkRegion): ReadingNote {
-  return { id: createId('note'), kind: 'formula-area', page: region.pageNumber, top: region.top,
-    regions: [region], excerpt: '', text: '', font: 'sans', size: 16 };
-}
 export async function readNotes(doc: string): Promise<ReadingNote[]> {
   return (await get<ReadingNote[]>(doc, store)) ?? [];
 }

@@ -2,7 +2,7 @@
 
 面向开发者：如何从源码构建出可分发给他人的安装包。
 
-1.3.1 随包提供 OPUS-MT 英译中模型、推理运行时和中文 PDF 字符映射。必须重新执行 `build:backend`，让 PyInstaller 将最新 Python 源码编译到桌面后端；仅复制前端产物无法更新翻译逻辑。包内 `/api/status` 与 `/api/meta/prompt` 应报告 `prompt_version: academic-v2`。
+1.3.1 随包提供 OPUS-MT 英译中模型、推理运行时和中文 PDF 字符映射。必须重新执行 `build:backend`，让 PyInstaller 将最新 Python 源码编译到桌面后端；仅复制前端产物无法更新翻译逻辑。包内 `/api/status` 与 `/api/meta/prompt` 应报告 `prompt_version: academic-v3`。
 
 ---
 

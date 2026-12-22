@@ -15,13 +15,20 @@ PDF = ROOT / "verify/sample.pdf"
 
 
 @contextmanager
-def open_reader(pw, profile, *files):
+def open_reader(pw, profile, *files, exe=EXE, mock_api_port=None, configured_api=False):
     port_file = profile / "DevToolsActivePort"
     port_file.unlink(missing_ok=True)
-    env = {**os.environ, "DEEPSEEK_API_KEY": "", "DEEPSEEK_BASE_URL": "http://127.0.0.1:1",
-           "KEY_STORE_FILE": str(profile / "qa-key-store.json"), "PERSIST_API_KEY": "0"}
-    proc = subprocess.Popen([str(EXE), f"--user-data-dir={profile}", "--remote-debugging-port=0", *map(str, files)],
-                            env=env, cwd=EXE.parent)
+    env = dict(os.environ)
+    if configured_api and mock_api_port is not None:
+        raise ValueError("Choose either the configured upstream or the test server")
+    if not configured_api:
+        env.update(DEEPSEEK_API_KEY="", DEEPSEEK_BASE_URL="http://127.0.0.1:1",
+                   KEY_STORE_FILE=str(profile / "qa-key-store.json"), PERSIST_API_KEY="0")
+    if mock_api_port is not None:
+        env.update(DEEPSEEK_BASE_URL=f"http://127.0.0.1:{int(mock_api_port)}", DEEPSEEK_API_KEY="offline-test-key",
+                   NO_PROXY="127.0.0.1,localhost", HTTP_PROXY="", HTTPS_PROXY="", ALL_PROXY="")
+    proc = subprocess.Popen([str(exe), f"--user-data-dir={profile}", "--remote-debugging-port=0", *map(str, files)],
+                            env=env, cwd=exe.parent)
     page = None
     try:
         deadline = time.monotonic() + 75
@@ -107,14 +114,21 @@ def main():
             expect(page.get_by_role("radio", name="免费本地模型", exact=False)).to_be_checked()
             page.screenshot(path=str(output / "settings.png"))
             page.keyboard.press("Escape")
-            page.get_by_role("button", name="文本翻译", exact=True).click()
-            editor = page.locator("#manual-source")
-            editor.fill("Water boils when heated.")
-            editor.press("Control+Enter")
-            result = page.locator('section[aria-label="文本翻译"] .whitespace-pre-wrap')
-            expect(result).to_be_visible(timeout=90000)
-            assert any("\u4e00" <= c <= "\u9fff" for c in result.inner_text())
-            print("Packaged desktop, offline result:", result.inner_text())
+            line = next(span for span in page.locator(".textLayer span").all()
+                        if len(span.inner_text().strip()) >= 18)
+            line.scroll_into_view_if_needed()
+            bounds = line.bounding_box()
+            y = bounds["y"] + bounds["height"] / 2
+            page.mouse.move(bounds["x"] + 2, y)
+            page.mouse.down()
+            page.mouse.move(bounds["x"] + bounds["width"] - 2, y, steps=18)
+            page.mouse.up()
+            page.get_by_role("button", name="翻译", exact=True).click()
+            popup = page.get_by_role("dialog", name="翻译结果")
+            expect(popup.get_by_role("button", name="重新翻译", exact=True)).to_be_enabled(timeout=90000)
+            result = popup.locator(".whitespace-pre-wrap").inner_text()
+            assert any("\u4e00" <= c <= "\u9fff" for c in result)
+            print("Packaged desktop, offline result:", result)
     print("PASS: native PDF import, persistent PDF index and highlight across full restart, offline translation without a key")
 
 

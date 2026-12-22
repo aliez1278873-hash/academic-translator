@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Check, Copy, FileText, History, Search, Trash2, X } from 'lucide-react';
 
 import { useAppStore } from '../../stores/useAppStore';
-import { filterHistory, historyToMarkdown, makeDocKey } from '../../services/historyService';
+import { filterHistory, historyToMarkdown } from '../../services/historyService';
 import { copyToClipboard, formatRelativeTime, summarize } from '../../utils';
 import type { HistoryEntry } from '../../types';
 
@@ -12,8 +12,8 @@ export function HistoryPanel() {
   const history = useAppStore((state) => state.history);
   const query = useAppStore((state) => state.historyQuery);
   const setQuery = useAppStore((state) => state.setHistoryQuery);
-  const docFilter = useAppStore((state) => state.historyDocFilter);
-  const setDocFilter = useAppStore((state) => state.setHistoryDocFilter);
+  const currentDocumentOnly = useAppStore((state) => state.historyCurrentDocumentOnly);
+  const setCurrentDocumentOnly = useAppStore((state) => state.setHistoryCurrentDocumentOnly);
   const openHistoryEntry = useAppStore((state) => state.openHistoryEntry);
   const deleteEntry = useAppStore((state) => state.deleteHistoryEntry);
   const clearAll = useAppStore((state) => state.clearAllHistory);
@@ -22,10 +22,9 @@ export function HistoryPanel() {
   const setActiveTab = useAppStore((state) => state.setActiveTab);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const currentDocKey = pdfInfo ? makeDocKey(pdfInfo.name, pdfInfo.size) : null;
-  // Follow the open document when the user has enabled the current-document filter.
-  const resolvedFilter = docFilter && currentDocKey ? currentDocKey : undefined;
-  const filtered = useMemo(() => filterHistory(history, { query, docKey: resolvedFilter }), [history, query, resolvedFilter]);
+  const [clearing, setClearing] = useState(false);
+  const documentId = currentDocumentOnly ? pdfInfo?.documentId : undefined;
+  const filtered = useMemo(() => filterHistory(history, { query, documentId }), [history, query, documentId]);
 
   const handleCopy = async (entry: HistoryEntry) => {
     if (await copyToClipboard(`【原文】\n${entry.sourceText}\n\n【译文】\n${entry.translation}`)) {
@@ -41,6 +40,15 @@ export function HistoryPanel() {
     pushToast(ok ? 'success' : 'error', ok ? `已复制 ${filtered.length} 条记录，可粘贴到笔记中。` : '复制失败，无法访问剪贴板。');
   };
 
+  const handleClear = async () => {
+    setClearing(true);
+    try {
+      if (await clearAll()) setConfirmClear(false);
+    } finally {
+      setClearing(false);
+    }
+  };
+
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label="翻译历史">
       <div className="flex shrink-0 items-start justify-between border-b border-line px-5 py-4">
@@ -54,7 +62,7 @@ export function HistoryPanel() {
         </div>
         <div className="flex items-center gap-2 text-xs">
           <span className="text-ink-muted" role="status">{filtered.length} 条记录</span>
-          {pdfInfo && <button type="button" className={`chip ml-auto ${docFilter ? 'chip-active' : ''}`} onClick={() => setDocFilter(docFilter ? null : currentDocKey)} aria-pressed={!!docFilter} title={pdfInfo.name}><FileText className="size-3.5" />仅当前文献</button>}
+          {pdfInfo && <button type="button" className={`chip ml-auto ${currentDocumentOnly ? 'chip-active' : ''}`} onClick={() => setCurrentDocumentOnly(!currentDocumentOnly)} aria-pressed={currentDocumentOnly} title="按文献内容筛选，旧记录可在全部历史查看"><FileText className="size-3.5" />仅当前文献</button>}
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto bg-surface-2/40">
@@ -62,8 +70,8 @@ export function HistoryPanel() {
           <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
             <span className="mb-4 flex size-12 items-center justify-center rounded-2xl border border-line bg-surface"><History className="size-6 text-ink-faint" strokeWidth={1.4} aria-hidden="true" /></span>
             <p className="text-sm font-medium text-ink">{history.length === 0 ? '你的译文，会留在这里' : '没有找到匹配的记录'}</p>
-            <p className="mt-2 text-xs leading-[1.8] text-ink-muted">{history.length === 0 ? '翻译文献选段或粘贴文本后，记录会自动保存在本机。' : '试试其他关键词，或取消文献筛选。'}</p>
-            {history.length > 0 && <button type="button" className="btn-secondary mt-4" onClick={() => { setQuery(''); setDocFilter(null); }}>显示全部记录</button>}
+            <p className="mt-2 text-xs leading-[1.8] text-ink-muted">{history.length === 0 ? '翻译文献选段后，记录会自动保存在本机。' : '试试其他关键词，或取消文献筛选。'}</p>
+            {history.length > 0 && <button type="button" className="btn-secondary mt-4" onClick={() => { setQuery(''); setCurrentDocumentOnly(false); }}>显示全部记录</button>}
           </div>
         ) : (
           <ul className="space-y-3 p-4">
@@ -91,7 +99,7 @@ export function HistoryPanel() {
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-4 py-3">
         <button type="button" className="btn-secondary text-xs" onClick={() => void handleExport()} disabled={filtered.length === 0} title="将筛选后的记录复制为 Markdown"><Copy className="size-3.5" />复制 Markdown</button>
         {confirmClear ? (
-          <div className="ml-auto flex items-center gap-1.5"><button type="button" className="btn-danger text-xs" onClick={() => { void clearAll(); setConfirmClear(false); }}>确认清空</button><button type="button" className="btn-icon" onClick={() => setConfirmClear(false)} aria-label="取消清空"><X className="size-4" /></button></div>
+          <div className="ml-auto flex items-center gap-1.5"><button type="button" className="btn-danger text-xs" onClick={() => void handleClear()} disabled={clearing}>确认清空</button><button type="button" className="btn-icon" onClick={() => setConfirmClear(false)} disabled={clearing} aria-label="取消清空"><X className="size-4" /></button></div>
         ) : (
           <button type="button" className="btn-icon ml-auto" onClick={() => setConfirmClear(true)} disabled={history.length === 0} title="清空全部历史" aria-label="清空全部翻译历史"><Trash2 className="size-4" /></button>
         )}

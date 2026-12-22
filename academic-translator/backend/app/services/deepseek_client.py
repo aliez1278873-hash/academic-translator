@@ -124,8 +124,6 @@ class DeepSeekClient:
         *,
         context_before: str,
         context_after: str,
-        doc_name: str,
-        page_number: int | None,
         extra_instruction: str,
         stream: bool,
         max_tokens: int | None,
@@ -134,8 +132,6 @@ class DeepSeekClient:
             selected_text,
             context_before=context_before,
             context_after=context_after,
-            doc_name=doc_name,
-            page_number=page_number,
             extra_instruction=extra_instruction,
         )
 
@@ -235,14 +231,19 @@ class DeepSeekClient:
             return ""
         return redact(text[:limit])
 
+    @staticmethod
+    def _check_finish_reason(reason: str | None) -> None:
+        if reason == "length":
+            raise AppError(ErrorCode.TOKEN_LIMIT, "finish_reason=length")
+        if reason and reason != "stop":
+            raise AppError(ErrorCode.BAD_RESPONSE, "upstream did not finish normally")
+
     async def translate(
         self,
         selected_text: str,
         *,
         context_before: str = "",
         context_after: str = "",
-        doc_name: str = "",
-        page_number: int | None = None,
         extra_instruction: str = "",
         max_tokens: int | None = None,
     ) -> tuple[str, dict[str, int]]:
@@ -252,8 +253,6 @@ class DeepSeekClient:
             selected_text,
             context_before=context_before,
             context_after=context_after,
-            doc_name=doc_name,
-            page_number=page_number,
             extra_instruction=extra_instruction,
             stream=False,
             max_tokens=max_tokens,
@@ -283,12 +282,10 @@ class DeepSeekClient:
         if not isinstance(choices, list) or not choices:
             raise AppError(ErrorCode.BAD_RESPONSE, "no choices in response")
 
+        self._check_finish_reason(choices[0].get("finish_reason"))
         message = choices[0].get("message") or {}
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
-            finish = choices[0].get("finish_reason")
-            if finish == "length":
-                raise AppError(ErrorCode.TOKEN_LIMIT, "finish_reason=length")
             raise AppError(ErrorCode.BAD_RESPONSE, "empty content from upstream")
 
         return content.strip(), self._usage_payload(data.get("usage"))
@@ -299,8 +296,6 @@ class DeepSeekClient:
         *,
         context_before: str = "",
         context_after: str = "",
-        doc_name: str = "",
-        page_number: int | None = None,
         extra_instruction: str = "",
         max_tokens: int | None = None,
     ) -> AsyncIterator[tuple[str, dict[str, int] | None]]:
@@ -314,8 +309,6 @@ class DeepSeekClient:
             selected_text,
             context_before=context_before,
             context_after=context_after,
-            doc_name=doc_name,
-            page_number=page_number,
             extra_instruction=extra_instruction,
             stream=True,
             max_tokens=max_tokens,
@@ -354,7 +347,10 @@ class DeepSeekClient:
                             # 单条分片解析失败不应中断整个流
                             continue
 
-                        if any(choice.get("finish_reason") for choice in chunk.get("choices", [])):
+                        choices = chunk.get("choices") or []
+                        reason = choices[0].get("finish_reason") if choices else None
+                        self._check_finish_reason(reason)
+                        if reason == "stop":
                             completed = True
                         delta = self._extract_delta(chunk)
                         usage = self._usage_payload(chunk.get("usage"))

@@ -27,18 +27,26 @@ globals.indexedDB = { open() { return request({
 }); } };
 
 const service = await import('../src/services/translationService.ts');
+const { LOCAL_PROMPT_VERSION } = await import('../src/services/cacheService.ts');
 const { DEFAULT_SETTINGS } = await import('../src/types/index.ts');
 const settings = { ...DEFAULT_SETTINGS, translationEngine: 'api' as const, enableCache: true, useStreaming: true, maxRetries: 0 };
-const identity = { model: 'model-a', promptVersion: 'academic-v2', profile: 'profile-a' };
+const identity = { model: 'model-a', promptVersion: LOCAL_PROMPT_VERSION, profile: 'profile-a' };
 let returnedIdentity = identity;
 let requests: Array<Record<string, unknown>> = [];
 let responseCached = false;
 let simulateFallback = false;
-function reset() { simulateFallback = false; storage.clear(); requests = []; reads = 0; returnedIdentity = identity; responseCached = false; }
+let simulateTruncation = false;
+function reset() { simulateFallback = false; simulateTruncation = false; storage.clear(); requests = []; reads = 0; returnedIdentity = identity; responseCached = false; }
 globals.fetch = async (url: string, options: { body: string }) => {
   requests.push(JSON.parse(options.body));
   const meta = { engine: simulateFallback ? 'local' : 'api', fallback_reason: simulateFallback ? 'network_error' : '', model: returnedIdentity.model, prompt_version: returnedIdentity.promptVersion,
     translation_profile: returnedIdentity.profile, cached: responseCached, protected_count: 2, char_count: 17 };
+  if (simulateTruncation) {
+    const error = { code: 'token_limit', message: '译文达到模型输出上限，结果未完成。', retryable: false };
+    if (!url.endsWith('/stream')) return Response.json(error, { status: 413 });
+    return new Response(`event: meta\ndata: ${JSON.stringify(meta)}\n\nevent: chunk\ndata: {"text":"未完成"}\n\nevent: error\ndata: ${JSON.stringify(error)}\n\n`,
+      { headers: { 'Content-Type': 'text/event-stream' } });
+  }
   if (!url.endsWith('/stream')) return new Response(JSON.stringify({ ...meta,
     translation: '图 3：注意力机制示例。', duration_ms: 11,
     usage: { prompt_tokens: 5, completion_tokens: 6, total_tokens: 11, cached_tokens: 0 },
@@ -90,12 +98,27 @@ test('重新翻译跳过本地缓存并发送 bypass_cache', async () => {
   reset(); await translate(); await translate({ bypassCache: true });
   assertEqual(requests.length, 2); assertEqual(requests[1].bypass_cache, true);
 });
-test('新版不会复用已存在的 academic-v1 条目', async () => {
+test('新版不会复用上一版本的缓存条目', async () => {
   reset();
   const key = service.buildLocalCacheKey({ text: 'Figure 3: example', source: 'pdf', cacheIdentity: identity } as TranslationParams, settings);
-  const old = { [key]: { translation: '1: 旧错译', model: identity.model, promptVersion: 'academic-v1', createdAt: 1 } };
+  const old = { [key]: { translation: '1: 旧错译', model: identity.model, promptVersion: 'academic-v2', createdAt: Date.now() } };
   storage.set('academic-translator-cache-v1', old); storage.set('academic-translator-cache-v2', old);
   const result = await translate(); assertEqual(requests.length, 1); assert(result.translation !== '1: 旧错译');
+});
+test('两种模式收到 token_limit 都走错误回调且下次重新发请求', async () => {
+  for (const useStreaming of [true, false]) {
+    reset();
+    simulateTruncation = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const error = await translate({}, useStreaming).then(
+        () => { throw new Error('半段译文不能成功'); },
+        (failure: { code: string }) => failure,
+      );
+      assertEqual(error.code, 'token_limit');
+    }
+    assertEqual(requests.length, 2);
+    assertEqual(storage.size, 0);
+  }
 });
 test('建立缓存身份需要明确的新版本与质量配置', () => {
   assertEqual(service.cacheIdentityFromStatus(null), undefined);
@@ -131,7 +154,7 @@ test('API 流中断会替换草稿、切换来源，并且不污染 API 缓存',
   assertEqual(result.fallbackReason, 'network_error');
   assertEqual(requests[0].engine, 'api');
   assertEqual(storage.size, 0);
-  assertEqual(service.cacheIdentityFromStatus({ prompt_version: 'academic-v2', local_model: returnedIdentity.model,
+  assertEqual(service.cacheIdentityFromStatus({ prompt_version: LOCAL_PROMPT_VERSION, local_model: returnedIdentity.model,
     local_profile: returnedIdentity.profile } as never, 'local'), returnedIdentity);
 });
 await run();

@@ -234,7 +234,10 @@ class ProtectionResult:
         return bool(self.placeholders)
 
 
-def protect_non_translatable(text: str, *, enabled: bool = True) -> ProtectionResult:
+LAYOUT_FORMULA = re.compile(r"\[\[F(\d+)\]\]")
+
+
+def protect_non_translatable(text: str, *, enabled: bool = True, layout: bool = False) -> ProtectionResult:
     """把公式、代码、引用编号、标识符等替换为占位符。
 
     返回的 `placeholders` 以占位符为键、原文为值，供翻译后还原。
@@ -248,7 +251,8 @@ def protect_non_translatable(text: str, *, enabled: bool = True) -> ProtectionRe
     counter = 0
     working_text = text
 
-    for rule in PROTECT_RULES:
+    rules = (ProtectRule("layout_formula", LAYOUT_FORMULA), *PROTECT_RULES) if layout else PROTECT_RULES
+    for rule in rules:
         def _replace(match: re.Match[str], _rule: ProtectRule = rule) -> str:
             nonlocal counter
             original = match.group(0)

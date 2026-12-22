@@ -148,10 +148,14 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     setSaving(false);
     if (result.ok) {
       setKeyInput('');
-      setTestState({
-        status: 'ok',
-        message: remember ? '已加密保存，下次启动会自动读取。' : '已保存（仅本次运行）。',
-      });
+      if (result.status.delete_pending || (remember && !result.status.persisted)) {
+        setTestState({ status: 'idle' });
+      } else {
+        setTestState({
+          status: 'ok',
+          message: remember ? '已加密保存，下次启动会自动读取。' : '已保存（仅本次运行）。',
+        });
+      }
     } else {
       setTestState({
         status: 'error',
@@ -164,14 +168,35 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     setRemember(next);
     // 已有 Key 时立即生效，不必重新输入
     if (apiKeyStatus?.configured && apiKeyStatus.source !== 'env') {
+      setSaving(true);
+      setTestState({ status: 'idle' });
       const result = await toggleApiKeyPersist(next);
-      if (!result.ok) {
-        setRemember(!next);
+      setSaving(false);
+      if (result.ok) {
+        setRemember(result.status.persisted);
+      } else {
+        setRemember(apiKeyStatus.persisted);
         setTestState({
           status: 'error',
           message: result.error?.message ?? '切换失败。',
         });
       }
+    }
+  };
+
+  const handleRemove = async () => {
+    setSaving(true);
+    setTestState({ status: 'idle' });
+    await removeApiKey();
+    setConfirmRemove(false);
+    setSaving(false);
+  };
+
+  const handleRetryDelete = async () => {
+    if (apiKeyStatus?.source === 'runtime') {
+      await handleToggleRemember(false);
+    } else {
+      await handleRemove();
     }
   };
 
@@ -246,7 +271,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       ? '由本机环境配置管理'
                       : apiKeyStatus.source === 'saved'
                         ? '已加密保存，重启后自动读取'
-                        : '仅本次运行，重启后需重新填写'}
+                        : apiKeyStatus.delete_pending ? '当前密钥已载入本次会话' : '仅本次运行，重启后需重新填写'}
                   </span>
                   {apiKeyStatus.saved_at ? (
                     <span className="text-ink-faint">
@@ -262,12 +287,23 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
               )}
             </div>
 
+            {apiKeyStatus?.delete_pending && (
+              <div className="mb-3 rounded border border-danger/40 bg-danger/5 px-3 py-2 text-xs text-danger">
+                <p role="alert">
+                  旧密钥文件未能从磁盘删除，重启后可能重新载入。请检查文件权限后重试。
+                </p>
+                <button type="button" className="btn-secondary mt-2" disabled={saving || !serverOnline} onClick={() => void handleRetryDelete()}>
+                  重试删除旧密钥文件
+                </button>
+              </div>
+            )}
+
             {/* 加密持久化不可用时的明确提示 */}
             {apiKeyStatus && !apiKeyStatus.persist_available && (
               <p className="mb-3 rounded border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-warning">
                 加密保存当前不可用：{apiKeyStatus.persist_error || '未知原因'}
                 <br />
-                本次仍可使用，关闭软件后需要重新填写。
+                {apiKeyStatus.configured && !apiKeyStatus.delete_pending && '本次仍可使用，关闭软件后需要重新填写。'}
               </p>
             )}
 
@@ -283,7 +319,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                 type="checkbox"
                 className="mt-0.5 size-4 shrink-0 accent-[var(--color-accent)]"
                 checked={remember}
-                disabled={apiKeyStatus?.source === 'env'}
+                disabled={saving || apiKeyStatus?.source === 'env'}
                 onChange={(event) => void handleToggleRemember(event.target.checked)}
               />
               <span className="min-w-0">
@@ -353,10 +389,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       <button
                         type="button"
                         className="btn-danger"
-                        onClick={() => {
-                          void removeApiKey();
-                          setConfirmRemove(false);
-                        }}
+                        disabled={saving || !serverOnline}
+                        onClick={() => void handleRemove()}
                       >
                         确认清除
                       </button>
@@ -372,6 +406,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                     <button
                       type="button"
                       className="btn-secondary"
+                      disabled={saving || !serverOnline}
                       onClick={() => setConfirmRemove(true)}
                     >
                       <Trash2 className="size-4" />
@@ -433,12 +468,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
               />
               </>}
               <ToggleRow
-                label="导出阅读摘录时附上译文"
-                hint="导出时自动补译已标注或写过笔记的原文。已配置 API Key 时优先使用大模型提高翻译质量，可能产生翻译费用。"
-                checked={settings.exportExcerptTranslations}
-                onChange={(value) => updateSettings({ exportExcerptTranslations: value })}
-              />
-              <ToggleRow
                 label="启用本地翻译缓存"
                 hint="重复翻译直接读取已有结果，节省时间与额度。"
                 checked={settings.enableCache}
@@ -480,14 +509,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                   step={1}
                   value={settings.popupFontSize}
                   onChange={(value) => updateSettings({ popupFontSize: value })}
-                />
-                <SliderRow
-                  label={`译文面板字号：${settings.panelFontSize}px`}
-                  min={11}
-                  max={30}
-                  step={1}
-                  value={settings.panelFontSize}
-                  onChange={(value) => updateSettings({ panelFontSize: value })}
                 />
                 <SliderRow
                   label={`历史记录上限：${settings.maxHistoryEntries} 条`}

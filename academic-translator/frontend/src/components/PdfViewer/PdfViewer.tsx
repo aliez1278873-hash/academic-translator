@@ -1,4 +1,3 @@
-import { PageReading } from './PageReading';
 /**
  * PDF 阅读器主组件。
  *
@@ -33,24 +32,14 @@ interface PdfViewerProps {
   loader: UsePdfLoaderResult;
   containerRef: React.RefObject<HTMLDivElement | null>;
   onOpenPdf: () => void;
-  onOpenSettings: () => void;
 }
 
-export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: PdfViewerProps) {
+export function PdfViewer({ loader, containerRef, onOpenPdf }: PdfViewerProps) {
   const doc = useAppStore((state) => state.pdfDoc);
   const info = useAppStore((state) => state.pdfInfo);
   const documentId = info?.documentId;
   const needsPassword = useAppStore((state) => state.pdfNeedsPassword);
   const pushToast = useAppStore((state) => state.pushToast);
-  const [draft, setDraft] = useState<{doc:PDFDocumentProxy;page:number}|null>(null);
-  useEffect(()=>setDraft(null),[doc]);
-  const [boxing, setBoxing] = useState(false);
-  useEffect(() => {
-    if (!boxing) return;
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setBoxing(false); };
-    window.addEventListener('keydown',escape);
-    return () => window.removeEventListener('keydown',escape);
-  }, [boxing]);
   const [notes, setNotes] = useState<ReadingNote[]>([]);
   const [editingNotes, setEditingNotes] = useState<ReadingNote[] | null>(null);
   const [noteVersion, setNoteVersion] = useState(0);
@@ -97,6 +86,7 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
   const setScale = useAppStore((state) => state.setScale);
   const setFitWidth = useAppStore((state) => state.setFitWidth);
   const currentPage = useAppStore((state) => state.currentPage);
+  const parallel = useAppStore(state=>state.activeTab==='parallel');
   const setCurrentPage = useAppStore((state) => state.setCurrentPage);
   const setPageCount = useAppStore((state) => state.setPageCount);
   const jumpToPage = useAppStore((state) => state.jumpToPage);
@@ -124,6 +114,35 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
   const [containerReady, setContainerReady] = useState(false);
   const pageElements = useRef<Map<number, HTMLDivElement>>(new Map());
   const [dragging, setDragging] = useState(false);
+  type Anchor = {page:number; x:number; y:number; viewX:number; viewY:number; scale:number; fit:boolean};
+  const entryAnchor=useRef<Anchor|null>(null);
+  const pendingAnchor=useRef<Anchor|null>(null);
+  useEffect(()=>useAppStore.subscribe((state,previous)=>{
+    const container=scrollRef.current;
+    if (!container || state.pdfDoc!==doc || previous.pdfDoc!==doc) return;
+    const inParallel=state.activeTab==='parallel', wasParallel=previous.activeTab==='parallel';
+    const rescaling=inParallel && wasParallel && state.scale!==previous.scale;
+    if (inParallel===wasParallel && (!rescaling || pendingAnchor.current)) return;
+    if (inParallel) {
+      const viewport=container.getBoundingClientRect();
+      const probe=viewport.top+container.clientHeight/3;
+      const element=[...pageElements.current.entries()].find(([,el])=>{
+        const r=el.getBoundingClientRect(); return r.top<=probe && r.bottom>probe;
+      }) ?? [previous.currentPage,pageElements.current.get(previous.currentPage)] as const;
+      if (!element[1]) return;
+      const rect=element[1].getBoundingClientRect();
+      const viewX=Math.max(0,Math.min(container.clientWidth/(wasParallel ? 4 : 2),rect.right-viewport.left));
+      const anchor={page:element[0],x:(viewport.left+viewX-rect.left)/previous.scale,
+        y:(probe-rect.top)/previous.scale,viewX,viewY:probe-viewport.top,scale:previous.scale,fit:previous.fitWidth};
+      if (!wasParallel) entryAnchor.current=anchor;
+      pendingAnchor.current=anchor;
+    } else if (entryAnchor.current) {
+      const anchor=entryAnchor.current;
+      pendingAnchor.current=anchor;
+      entryAnchor.current=null;
+      useAppStore.setState({scale:anchor.scale,fitWidth:anchor.fit,currentPage:anchor.page});
+    }
+  }),[doc]);
 
   /** 回调 ref：同时写入外部 containerRef（选区监听用）与内部 scrollRef。 */
   const attachContainer = useCallback(
@@ -136,7 +155,8 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
   );
 
   /** 页面代理缓存：页码 -> PDFPageProxy（避免重复 getPage）。 */
-  const [pageWindow, setPageWindow] = useState<{ doc: PDFDocumentProxy; pages: Map<number, PDFPageProxy> } | null>(null);
+  const [pageWindow, setPageWindow] = useState<{ doc: PDFDocumentProxy; pages: Map<number, PDFPageProxy>; failed:Set<number> } | null>(null);
+  const [pageAttempt,setPageAttempt]=useState(0);
   /** 每页在 scale=1 时的尺寸，用于占位高度。 */
   const [baseSizes, setBaseSizes] = useState<Map<number, { width: number; height: number }>>(
     new Map(),
@@ -191,22 +211,23 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
       const end = Math.min(doc.numPages, currentPage + RENDER_WINDOW);
 
       const next = new Map<number, PDFPageProxy>();
+      const failed=new Set<number>();
       for (let pageNumber = start; pageNumber <= end; pageNumber += 1) {
         if (cancelled) return;
         try {
           next.set(pageNumber, await doc.getPage(pageNumber));
         } catch {
-          // 单页失败跳过
+          failed.add(pageNumber);
         }
       }
-      if (!cancelled) setPageWindow({ doc, pages: next });
+      if (!cancelled) setPageWindow({ doc, pages: next, failed });
     };
 
     void loadWindow();
     return () => {
       cancelled = true;
     };
-  }, [doc, currentPage]);
+  }, [doc, currentPage,pageAttempt]);
 
   /* ---------------------------------------------------------------- */
   /* 自适应宽度                                                        */
@@ -217,12 +238,12 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
     const firstSize = baseSizes.get(1);
     if (!firstSize || firstSize.width === 0) return;
     // 预留滚动条与页面外边距
-    const available = container.clientWidth - 48;
+    const available = parallel ? (container.clientWidth-64)/2 : container.clientWidth-48;
     if (available <= 0) return;
     const next = Math.min(Math.max(available / firstSize.width, 0.25), 5);
     setScale(Number(next.toFixed(3)));
     setFitWidth(true);
-  }, [baseSizes, setFitWidth, setScale]);
+  }, [baseSizes, parallel, setFitWidth, setScale]);
 
   useLayoutEffect(() => {
     if (!fitWidth) return;
@@ -238,6 +259,22 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
     observer.observe(container);
     return () => observer.disconnect();
   }, [computeFitScale, fitWidth]);
+
+  useLayoutEffect(()=>{
+    const anchor=pendingAnchor.current, container=scrollRef.current;
+    if (!anchor || !container) return;
+    // Children expose the new viewport size in the same commit. Restore before
+    // the first scroll event can move the render window to another page.
+    if (scale !== useAppStore.getState().scale) return;
+    const rect=pageElements.current.get(anchor.page)?.getBoundingClientRect();
+    if (!rect) return;
+    const viewport=container.getBoundingClientRect();
+    const viewX=parallel ? Math.min(anchor.viewX,container.clientWidth/4) : anchor.viewX;
+    container.scrollBy({top:rect.top-viewport.top+anchor.y*scale-anchor.viewY,
+      left:rect.left-viewport.left+anchor.x*scale-viewX,behavior:'instant'});
+    setCurrentPage(anchor.page);
+    pendingAnchor.current=null;
+  },[parallel,scale,setCurrentPage]);
 
   /* ---------------------------------------------------------------- */
   /* 滚动时同步当前页码                                                */
@@ -259,7 +296,7 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
         let bestDistance = Number.POSITIVE_INFINITY;
         pageElements.current.forEach((element, pageNumber) => {
           const rect = element.getBoundingClientRect();
-          const distance = Math.abs(rect.top - probe);
+          const distance = Math.max(0,rect.top-probe,probe-rect.bottom);
           if (rect.bottom > containerRect.top && rect.top < containerRect.bottom && distance < bestDistance) {
             bestDistance = distance;
             best = pageNumber;
@@ -285,7 +322,7 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
     const container = scrollRef.current;
     if (element && container) {
       container.scrollTo({
-        top: element.offsetTop - container.offsetTop - 8,
+        top: container.scrollTop + element.getBoundingClientRect().top-container.getBoundingClientRect().top-8,
         behavior: 'smooth',
       });
     }
@@ -333,7 +370,7 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
   );
 
   if (!doc || !info || needsPassword) {
-    return <PdfDropzone loader={loader} onOpenPdf={onOpenPdf} onOpenSettings={onOpenSettings} />;
+    return <PdfDropzone loader={loader} onOpenPdf={onOpenPdf} />;
   }
 
   return (
@@ -353,21 +390,20 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
         if (file) void loader.openFile(file);
       }}
     >
-      <PdfToolbar onPageReading={()=>setDraft({doc,page:currentPage})} boxing={boxing} onToggleBox={()=>{window.getSelection()?.removeAllRanges(); setBoxing(!boxing);}} onToggleFullscreen={toggleFullscreen} onFitWidth={computeFitScale} />
+      <PdfToolbar onToggleFullscreen={toggleFullscreen} onFitWidth={computeFitScale} />
 
       <div className="relative min-h-0 flex-1">
-        <div ref={attachContainer} className="h-full overflow-auto px-6 py-5">
+        <div ref={attachContainer} data-reader-scroll style={{overflowAnchor:'none'}} className="h-full overflow-auto px-6 py-5">
           <div className="mx-auto flex w-fit flex-col gap-8 pb-16">
             {pageNumbers.map((pageNumber) => {
               const page = pageWindow?.doc === doc ? pageWindow.pages.get(pageNumber) : null;
               if (page) {
                 return (
-                  <PdfPage
-                    key={info.documentId + ':' + pageNumber}
+                  <div key={pageNumber} className="page-pair"><PdfPage
+                    parallel={parallel}
                     page={page}
                     pageNumber={pageNumber}
                     scale={scale}
-                    onBox={boxing ? note=>{setBoxing(false);setEditingNotes([note]);} : undefined}
                     marks={savedMarks?.docId === info.documentId ? savedMarks.items : []}
                     onRemoveMark={deleteMark}
                     notes={notes.filter(note => note.page === pageNumber || note.regions?.some(r => r.pageNumber === pageNumber))}
@@ -376,7 +412,7 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
                       if (element) pageElements.current.set(number, element);
                       else pageElements.current.delete(number);
                     }}
-                  />
+                  /></div>
                 );
               }
               // 占位块：使用精确的缩放后尺寸，避免滚动条跳动
@@ -384,8 +420,7 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
               const width = base ? Math.floor(base.width * scale) : 612 * scale;
               const height = base ? Math.floor(base.height * scale) : 792 * scale;
               return (
-                <div
-                  key={pageNumber}
+                <div key={pageNumber} className="page-pair"><div
                   data-page-number={pageNumber}
                   ref={(element) => {
                     if (element) pageElements.current.set(pageNumber, element);
@@ -395,7 +430,10 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
                   style={{ width: `${width}px`, height: `${height}px` }}
                 >
                   <span className="text-xs text-ink-faint">第 {pageNumber} 页</span>
-                </div>
+                </div>{parallel && <div className="translation-slot paper-status" style={{width,height}}>
+                  {pageWindow?.failed.has(pageNumber) && <>第 {pageNumber} 页无法读取。
+                    <button className="paper-action" onClick={()=>setPageAttempt(n=>n+1)}>重试本页</button></>}
+                </div>}</div>
               );
             })}
           </div>
@@ -409,7 +447,6 @@ export function PdfViewer({ loader, containerRef, onOpenPdf, onOpenSettings }: P
           }} />}
       </div>
 
-      {draft?.doc===doc && <PageReading doc={doc} info={info} page={draft.page} close={()=>setDraft(null)}/>}
       {dragging && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-accent/10">
           <div className="rounded-lg border-2 border-dashed border-accent bg-surface px-6 py-4 text-sm text-ink shadow-lg">

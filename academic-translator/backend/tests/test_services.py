@@ -193,16 +193,12 @@ def test_user_prompt_omits_absent_context():
     assert "后文上下文" not in prompt
 
 
-def test_user_prompt_includes_location_and_context():
+def test_user_prompt_includes_provided_context():
     prompt = build_user_prompt(
         "Selected text.",
         context_before="Before.",
         context_after="After.",
-        doc_name="paper.pdf",
-        page_number=7,
     )
-    assert "paper.pdf" in prompt
-    assert "第 7 页" in prompt
     assert "Before." in prompt
     assert "After." in prompt
 

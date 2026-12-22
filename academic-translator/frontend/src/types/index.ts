@@ -156,6 +156,8 @@ export interface ApiKeyStatus {
   persist_available: boolean;
   /** 持久化不可用时的中文原因 */
   persist_error: string;
+  /** 删除保存的密钥失败，可重试。 */
+  delete_pending?: boolean;
   /** 保存时间（Unix 时间戳） */
   saved_at: number | null;
 }
@@ -310,7 +312,6 @@ export interface HistoryEntry extends PassageLocation {
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export interface AppSettings {
-  exportExcerptTranslations: boolean;
   translationEngine: TranslationEngine;
   theme: ThemeMode;
   /** 选中文本后是否自动翻译（默认关闭，避免误触与费用浪费）。 */
@@ -323,8 +324,6 @@ export interface AppSettings {
   contextChars: number;
   /** 浮窗字号（px）。 */
   popupFontSize: number;
-  /** 手动翻译面板字号（px）。 */
-  panelFontSize: number;
   /** 是否启用本地翻译缓存。 */
   enableCache: boolean;
   /** 是否优先使用流式输出。 */
@@ -338,7 +337,6 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  exportExcerptTranslations: true,
   translationEngine: 'local',
   theme: 'system',
   autoTranslateOnSelect: false,
@@ -346,7 +344,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sendContext: true,
   contextChars: 400,
   popupFontSize: 14,
-  panelFontSize: 15,
   enableCache: true,
   useStreaming: true,
   requestTimeoutMs: 90_000,
@@ -355,4 +352,4 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 /** 左侧面板标签。 */
-export type SidePanelTab = 'reader' | 'translate' | 'history';
+export type SidePanelTab = 'reader' | 'history' | 'parallel';

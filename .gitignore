@@ -29,9 +29,7 @@ academic-translator/desktop/build/
 academic-translator/desktop/dist/
 academic-translator/desktop/out/
 
-# 说明：不忽略 academic-translator/frontend/dist/ —— 仓库随附已构建好的前端产物，
-# 这样没有 Node 环境也能直接用后端托管静态文件运行。
-# 重新构建请执行：cd academic-translator/frontend && npm run build
+academic-translator/frontend/dist/
 
 # ---- 本地运行产物 / 临时目录 ----
 .npm-cache/

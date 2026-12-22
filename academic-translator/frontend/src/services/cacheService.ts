@@ -9,16 +9,18 @@
  * 很容易超限。
  */
 
-import { del, get, set } from 'idb-keyval';
+import { clear, createStore, del, get, promisifyRequest, set } from 'idb-keyval';
 import type { TranslationResult } from '../types';
-import { clearExcerptTranslations, countExcerptTranslations } from './excerptTranslation';
 import { hashString } from '../utils';
 
 /** 与后端 PROMPT_VERSION 保持一致；后端变更版本后前端缓存也应失效。 */
-export const LOCAL_PROMPT_VERSION = 'academic-v2';
+export const LOCAL_PROMPT_VERSION = 'academic-v3';
 
 const STORE_KEY = 'academic-translator-cache-v2';
 const LEGACY_STORE_KEY = 'academic-translator-cache-v1';
+const LEGACY_PAGE_READING_DB = 'academic-reader-excerpt-translations';
+export const layoutCache=createStore('academic-reader-page-translations','blocks');
+const layoutCount=()=>layoutCache('readonly',s=>promisifyRequest(s.count())).catch(()=>0);
 
 /** Only non-secret server metadata participates in the cache identity. */
 export interface TranslationCacheIdentity {
@@ -102,6 +104,20 @@ export async function setCachedTranslation(
   }
 }
 
+async function clearLegacyPageReadingCache(): Promise<void> {
+  try {
+    // deleteDatabase also succeeds when no such database exists.
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase(LEGACY_PAGE_READING_DB);
+      const finish = () => resolve();
+      // An open connection in an older window can delay deletion until it closes.
+      request.onsuccess = request.onerror = request.onblocked = finish;
+    });
+  } catch {
+    // The retired cache may be inaccessible in some browser contexts.
+  }
+}
+
 export async function clearTranslationCache(): Promise<number> {
   try {
     const store = await get<Record<string, CachedTranslation>>(STORE_KEY);
@@ -109,16 +125,20 @@ export async function clearTranslationCache(): Promise<number> {
     const count = (store ? Object.keys(store).length : 0) + (legacy ? Object.keys(legacy).length : 0);
     await del(STORE_KEY);
     await del(LEGACY_STORE_KEY);
-    return count + await clearExcerptTranslations();
+    const blocks=await layoutCount();
+    await clear(layoutCache);
+    return count+blocks;
   } catch {
     return 0;
+  } finally {
+    await clearLegacyPageReadingCache();
   }
 }
 
 export async function getCacheStats(): Promise<{ entries: number }> {
   try {
     const store = await get<Record<string, CachedTranslation>>(STORE_KEY);
-    return { entries: (store ? Object.keys(store).length : 0) + await countExcerptTranslations() };
+    return { entries: (store ? Object.keys(store).length : 0) + await layoutCount() };
   } catch {
     return { entries: 0 };
   }

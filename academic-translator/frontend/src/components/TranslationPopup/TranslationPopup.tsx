@@ -34,7 +34,7 @@ export function TranslationPopup({ popup }: TranslationPopupProps) {
   const updateGeometry = useAppStore((state) => state.updatePopupGeometry);
   const setPopupFontSize = useAppStore((state) => state.setPopupFontSize);
   const pushToast = useAppStore((state) => state.pushToast);
-  const requestJumpToPage = useAppStore((state) => state.requestJumpToPage);
+  const jumpToPassage = useAppStore((state) => state.jumpToPassage);
 
   const elementRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: popup.geometry.width, height: 260 });
@@ -104,6 +104,10 @@ export function TranslationPopup({ popup }: TranslationPopupProps) {
   }, [popup.phase, popup.result, popup.status]);
 
   const displayText = popup.streamingText || popup.result?.translation || '';
+  const pageNumber = popup.result?.source === 'history' ? popup.result.pageNumber : popup.selection.pageNumber;
+  const showResultInfo = popup.status === 'success' && popup.result && Boolean(
+    popup.result.model || popup.result.protectedCount || popup.protectedCount || popup.result.usage.total_tokens,
+  );
   const isStreaming = popup.status === 'loading' && popup.streamingText.length > 0;
 
   return (
@@ -138,18 +142,11 @@ export function TranslationPopup({ popup }: TranslationPopupProps) {
           type="button"
           data-drag-page
           className="cursor-inherit min-w-0 flex-1 truncate text-left text-xs text-ink-muted hover:text-accent"
-          onClick={() => {
-            if (popup.selection.pageNumber) {
-              requestJumpToPage(popup.selection.pageNumber);
-            }
-          }}
-          title={
-            popup.selection.pageNumber
-              ? `点击跳回第 ${popup.selection.pageNumber} 页`
-              : '无页码信息'
-          }
+          onClick={() => jumpToPassage({ ...popup.selection, pageNumber })}
+          disabled={!pageNumber}
+          title={pageNumber ? `定位原文第 ${pageNumber} 页` : '无页码信息'}
         >
-          {popup.selection.pageNumber ? `第 ${popup.selection.pageNumber} 页` : '翻译'}
+          {pageNumber ? `第 ${pageNumber} 页` : '翻译'}
           <span className="mx-1.5 text-ink-faint">·</span>
           <span className="text-ink-faint">{statusLabel}</span>
         </button>
@@ -297,19 +294,9 @@ export function TranslationPopup({ popup }: TranslationPopupProps) {
           </div>
         )}
 
-        {/* 完成后的操作行 */}
-        {popup.status === 'success' && popup.result && (
+        {/* 译文详情 */}
+        {showResultInfo && popup.result && (
           <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-line pt-2 text-[11px] text-ink-faint">
-            <button
-              type="button"
-              className="hover:text-accent"
-              onClick={() => void handleCopy()}
-            >
-              {copied ? '已复制' : '复制译文'}
-            </button>
-            <button type="button" className="hover:text-accent" onClick={() => retryPopup(popup.id)}>
-              重新翻译
-            </button>
             {popup.result.model ? <span>模型 {popup.result.model}</span> : null}
             {popup.result.protectedCount > 0 || popup.protectedCount > 0 ? (
               <span title="公式、代码、引用编号等已被保护，不会被模型改写">

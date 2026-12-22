@@ -97,6 +97,9 @@ export function usePdfSelection({
       const range = selection.getRangeAt(0).cloneRange();
       const textLayer = findTextLayerContainer(range);
       if (!textLayer || !container.contains(textLayer) || !container.contains(range.endContainer)) return null;
+      const endElement=range.endContainer.nodeType===Node.ELEMENT_NODE
+        ? range.endContainer as Element : range.endContainer.parentElement;
+      if (endElement?.closest('.translation-slot')) return null;
 
       const rawText = selection.toString();
       if (!rawText.trim()) return null;

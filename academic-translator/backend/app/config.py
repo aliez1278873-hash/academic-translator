@@ -20,19 +20,23 @@ except ImportError:  # pragma: no cover - 仅在未安装 dotenv 时触发
     load_dotenv = None  # type: ignore[assignment]
 
 # 版本号参与缓存 key，修改 Prompt 后必须提升该版本，否则旧缓存会被复用。
-PROMPT_VERSION = "academic-v2"
+PROMPT_VERSION = "academic-v3"
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 _PROJECT_DIR = _BACKEND_DIR.parent
 
 
 def _load_env_files() -> None:
-    """按优先级加载 .env：先项目根目录，后 backend 目录（后者覆盖前者）。"""
+    """显式进程环境优先，其后按源码位置查找配置。"""
     if load_dotenv is None:
         return
-    for candidate in (_PROJECT_DIR / ".env", _BACKEND_DIR / ".env"):
+    directories = [_BACKEND_DIR, _PROJECT_DIR]
+    if _PROJECT_DIR.name == "academic-translator" and _BACKEND_DIR.name == "backend":
+        directories.insert(0, _PROJECT_DIR.parent)
+    for directory in directories:
+        candidate = directory / ".env"
         if candidate.is_file():
-            load_dotenv(candidate, override=True)
+            load_dotenv(candidate, override=False)
 
 
 def _env_str(name: str, default: str) -> str:

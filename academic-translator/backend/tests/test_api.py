@@ -6,6 +6,7 @@ DeepSeek 的真实交互逻辑由 tests/test_deepseek_client.py 覆盖。
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -262,6 +263,17 @@ def test_translate_without_api_key_returns_api_key_missing(client):
     assert "设置" in body["message"]
 
 
+@pytest.mark.parametrize("returned", ["", "[[F0]][[F0]]", "[[F9]]"],
+                         ids=["missing", "duplicate", "unknown"])
+def test_layout_block_rejects_invalid_reference(client, stub, returned):
+    client.put("/api/settings/api-key", json={"api_key": VALID_KEY, "persist": False})
+    stub.translation = "译句" + returned
+    response = client.post("/api/translate/layout-block", json={
+        "engine": "api", "source": "pdf", "text": "The probability is [[F0]]."
+    })
+    assert response.json()["code"] == "bad_response"
+
+
 def test_translate_rejects_blank_text(client, stub):
     api_key_store.set_key(VALID_KEY)
     response = client.post("/api/translate", json={"text": "   "})
@@ -329,6 +341,163 @@ def test_translate_second_identical_request_hits_server_cache(client, stub):
     second = client.post("/api/translate", json=body).json()
     assert second["cached"] is True
     assert second["translation"] == first["translation"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_upstream_truncation_never_becomes_a_cached_translation(client, monkeypatch, stream):
+    import httpx
+
+    from app.api import translate as translate_module
+    from app.services.cache import translation_cache
+    from app.services.deepseek_client import DeepSeekClient
+
+    calls = []
+    finish = "length"
+
+    def upstream(request):
+        calls.append(json.loads(request.content))
+        if stream:
+            events = [
+                {"choices": [{"delta": {"content": "前半段"}}]},
+                {"choices": [{"delta": {}, "finish_reason": finish}]},
+            ]
+            return httpx.Response(200, text="".join(
+                f"data: {json.dumps(event)}\n\n" for event in events
+            ) + "data: [DONE]\n\n")
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": "前半段"}, "finish_reason": finish}
+        ]})
+
+    def create_client(settings, timeout):
+        return DeepSeekClient(settings, timeout=timeout, transport=httpx.MockTransport(upstream))
+
+    monkeypatch.setattr(translate_module, "DeepSeekClient", create_client)
+    api_key_store.set_key(VALID_KEY, persist=False)
+    path = "/api/translate/stream" if stream else "/api/translate"
+    payload = {"text": "Regression passage.", "doc_name": "private-report-marker.pdf", "page_number": 83}
+    for _ in range(2):
+        response = client.post(path, json=payload)
+        if stream:
+            assert "event: error" in response.text
+            assert "event: done" not in response.text
+            assert '"code": "token_limit"' in response.text
+        else:
+            assert response.status_code == 413
+            assert response.json()["code"] == "token_limit"
+    assert len(calls) == 2
+    assert translation_cache.stats()["entries"] == 0
+
+    finish = "stop"
+    first = client.post(path, json=payload)
+    second = client.post(path, json=payload)
+    if stream:
+        assert "event: done" in first.text
+        assert '"cached": true' in second.text
+    else:
+        assert first.json()["translation"] == "前半段"
+        assert second.json()["cached"] is True
+    assert len(calls) == 3
+    assert translation_cache.stats()["entries"] == 1
+    for request in calls:
+        prompt = request["messages"][1]["content"]
+        assert "private-report-marker.pdf" not in prompt
+        assert "83" not in prompt
+
+
+@pytest.mark.parametrize("engine", ["local", "api"])
+def test_success_log_omits_selected_text(client, stub, caplog, monkeypatch, engine):
+    from app.services import local_engine
+
+    async def translate_local(_text):
+        return "已经翻译。"
+
+    monkeypatch.setattr(local_engine, "translate_local", translate_local)
+    api_key_store.set_key(VALID_KEY, persist=False)
+    marker = "PrivateRegressionStart The full selected passage."
+    with caplog.at_level("INFO", logger="app.api.translate"):
+        response = client.post("/api/translate", json={"text": marker, "engine": engine})
+    assert response.status_code == 200
+    success = next(record.message for record in caplog.records if "translate ok" in record.message)
+    assert f"chars={len(marker)}" in success and "ms=" in success and "cached=" in success
+    assert "PrivateRegressionStart" not in caplog.text
+
+
+def test_mixed_requests_share_slots_until_completion_error_or_disconnect(monkeypatch):
+    from app.api import translate as translate_module
+    from app.main import create_app
+
+    async def scenario():
+        application = create_app()
+        completed = asyncio.Event()
+        failed = asyncio.Event()
+        entered = asyncio.Queue()
+
+        class PausedService:
+            def __init__(self, **kwargs):
+                pass
+
+            async def translate(self, payload):
+                entered.put_nowait(payload.text)
+                if payload.text == "fail":
+                    await failed.wait()
+                    raise AppError(ErrorCode.BAD_RESPONSE)
+                await asyncio.Future()
+
+            async def translate_stream(self, payload):
+                entered.put_nowait(payload.text)
+                if payload.text == "complete":
+                    await completed.wait()
+                    yield {"event": "done", "data": {"translation": "完成"}}
+                else:
+                    await asyncio.Future()
+
+        class Request:
+            def __init__(self, text, stream):
+                self.messages = asyncio.Queue()
+                self.messages.put_nowait({"type": "http.request", "body": json.dumps({"text": text}).encode()})
+                self.responses = []
+                path = "/api/translate/stream" if stream else "/api/translate"
+                scope = {
+                    "type": "http", "method": "POST", "asgi": {"spec_version": "2.3"},
+                    "path": path, "headers": [(b"content-type", b"application/json")],
+                    "query_string": b"", "server": ("test", 80),
+                }
+                self.task = asyncio.create_task(application(scope, self.messages.get, self.send))
+
+            async def send(self, message):
+                self.responses.append(message)
+
+            def disconnect(self):
+                self.messages.put_nowait({"type": "http.disconnect"})
+
+        monkeypatch.setattr(translate_module, "TranslationService", PausedService)
+        first = Request("complete", stream=True)
+        second = Request("stream disconnect", stream=True)
+        third = Request("fail", stream=False)
+        fourth = Request("request disconnect", stream=False)
+        for _ in range(4):
+            await entered.get()
+        for stream in (False, True):
+            rejected = Request("rejected", stream)
+            await rejected.task
+            assert rejected.responses[0]["status"] == 429
+            assert b"rate_limited" in rejected.responses[1]["body"]
+        assert translate_module._concurrency.active == 4
+
+        completed.set()
+        failed.set()
+        second.disconnect()
+        fourth.disconnect()
+        await asyncio.gather(first.task, second.task, third.task, fourth.task)
+        assert any(b"event: done" in item.get("body", b"") for item in first.responses)
+        assert third.responses[0]["status"] == 502
+        assert fourth.responses[0]["status"] == 499
+        assert translate_module._concurrency.active == 0
+        new = Request("complete", stream=True)
+        await new.task
+        assert new.responses[0]["status"] == 200
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 
 
 def test_bypass_cache_forces_new_request(client, stub):

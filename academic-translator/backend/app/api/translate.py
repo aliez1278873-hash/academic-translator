@@ -5,16 +5,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
+from uuid import uuid4
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
 from app.config import PROMPT_VERSION, get_settings
 from app.errors import AppError, ErrorCode
 from app.models.schemas import (
+    LayoutBlockRequest,
+    LayoutBlockResponse,
     TranslateRequest,
     TranslateResponse,
     TranslationUsage,
@@ -25,7 +31,7 @@ from app.services.translation_service import (
     TranslationInput,
     TranslationService,
 )
-from app.utils.text import summarize_for_log
+from app.utils.text import LAYOUT_FORMULA
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/translate", tags=["translate"])
@@ -47,8 +53,6 @@ def _to_input(payload: TranslateRequest) -> TranslationInput:
         engine=payload.engine,
         context_before=payload.context_before,
         context_after=payload.context_after,
-        doc_name=payload.doc_name,
-        page_number=payload.page_number,
         extra_instruction=payload.extra_instruction,
         bypass_cache=payload.bypass_cache,
         protect_formulas=payload.protect_formulas,
@@ -77,22 +81,79 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+@asynccontextmanager
+async def translation_slot() -> AsyncIterator[None]:
+    """持有同一个许可，直到翻译结束且响应迭代器关闭。"""
+    if not _concurrency.acquire():
+        raise AppError(
+            ErrorCode.RATE_LIMITED, "too many concurrent translations", retryable=True,
+        )
+    try:
+        yield
+    finally:
+        _concurrency.release()
+
+
+class TranslationStream(StreamingResponse):
+    async def __call__(self, scope, receive, send) -> None:
+        async with translation_slot():
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                with CancelScope(shield=True):
+                    await self.body_iterator.aclose()
+
+
+async def _wait_for_disconnect(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
 @router.post(
     "",
     response_model=TranslateResponse,
     dependencies=[Depends(enforce_rate_limit)],
     summary="非流式翻译",
 )
-async def translate(payload: TranslateRequest) -> TranslateResponse:
+async def translate(payload: TranslateRequest, request: Request) -> TranslateResponse:
+    return await _translate_request(payload, request)
+
+
+@router.post("/layout-block", response_model=LayoutBlockResponse, dependencies=[Depends(enforce_rate_limit)])
+async def translate_layout_block(payload: LayoutBlockRequest, request: Request) -> LayoutBlockResponse:
+    response = await _translate_request(payload, request, layout=True)
+    pieces = LAYOUT_FORMULA.split(response.translation)
+    parts = [int(part) if i % 2 else part for i, part in enumerate(pieces) if part]
+    return LayoutBlockResponse(**response.model_dump(), parts=parts)
+
+
+async def _translate_request(payload: TranslateRequest, request: Request, *, layout: bool = False) -> TranslateResponse:
     service = TranslationService(settings=_settings, client=DeepSeekClient(_settings, timeout=payload.api_timeout_seconds))
-    outcome = await service.translate(_to_input(payload))
+    data = _to_input(payload)
+    if layout:
+        data.layout = True
+        data.protect_formulas = True
+    async with translation_slot():
+        work = asyncio.create_task(service.translate(data))
+        disconnect = asyncio.create_task(_wait_for_disconnect(request))
+        try:
+            await asyncio.wait((work, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if not work.done():
+                disconnect.result()
+                raise AppError(ErrorCode.CANCELLED)
+            outcome = work.result()
+        finally:
+            disconnect.cancel()
+            work.cancel()
+            with CancelScope(shield=True):
+                await asyncio.gather(work, disconnect, return_exceptions=True)
     logger.info(
-        "translate ok cached=%s chars=%d protected=%d ms=%d text=%r",
+        "[%s] translate ok cached=%s chars=%d protected=%d ms=%d",
+        uuid4().hex[:12],
         outcome.cached,
         outcome.char_count,
         outcome.protected_count,
         outcome.duration_ms,
-        summarize_for_log(payload.text),
     )
     return TranslateResponse(
         translation=outcome.translation,
@@ -121,20 +182,14 @@ async def translate_stream(payload: TranslateRequest) -> StreamingResponse:
     事件序列：``meta`` → ``chunk``* → ``done``；任何失败以 ``error`` 事件收尾，
     HTTP 状态码仍为 200（因为响应头已经发出），前端依据 ``error`` 事件处理。
     """
-    if not _concurrency.acquire():
-        raise AppError(
-            ErrorCode.RATE_LIMITED,
-            "too many concurrent translations",
-            retryable=True,
-        )
-
     async def event_source() -> AsyncIterator[str]:
         try:
             service = TranslationService(
                 settings=_settings, client=DeepSeekClient(_settings, timeout=payload.api_timeout_seconds)
             )
-            async for item in service.translate_stream(_to_input(payload)):
-                yield _sse(item["event"], item["data"])
+            async with aclosing(service.translate_stream(_to_input(payload))) as events:
+                async for item in events:
+                    yield _sse(item["event"], item["data"])
         except AppError as exc:
             logger.info(
                 "translate stream failed code=%s detail=%s", exc.code.value, exc.detail
@@ -143,10 +198,8 @@ async def translate_stream(payload: TranslateRequest) -> StreamingResponse:
         except Exception as exc:  # noqa: BLE001 - 兜底，避免连接被硬断开
             logger.exception("translate stream unexpected error: %s", type(exc).__name__)
             yield _sse("error", AppError(ErrorCode.INTERNAL_ERROR).to_payload())
-        finally:
-            _concurrency.release()
 
-    return StreamingResponse(
+    return TranslationStream(
         event_source(),
         media_type="text/event-stream",
         headers={

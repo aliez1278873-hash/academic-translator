@@ -82,7 +82,7 @@ def main() -> int:
         page.goto(FRONTEND_URL, wait_until="domcontentloaded", timeout=60_000)
         page.wait_for_timeout(2500)
         check("页面加载", page.locator("#root").count() > 0)
-        check("能看到导入区", page.get_by_text("导入本地 PDF 文献").count() > 0)
+        check("能看到导入区", page.get_by_role("region", name="导入 PDF 文献").count() > 0)
 
         print("\n=== 2. 导入 PDF ===")
         page.set_input_files("input[type=file]", str(SAMPLE_PDF))
@@ -92,7 +92,6 @@ def main() -> int:
         spans = page.locator(".textLayer span")
         n_spans = spans.count()
         check("文本层已渲染", n_spans > 0, f"{n_spans} 个 span")
-        check("状态栏显示后端已连接", page.get_by_text("后端已连接").count() > 0)
         page.screenshot(path=str(SHOT_DIR / "01-loaded.png"))
 
         print("\n=== 3. 模拟拖选文本 ===")

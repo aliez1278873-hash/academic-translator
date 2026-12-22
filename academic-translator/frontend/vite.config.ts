@@ -14,12 +14,25 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(), tailwindcss(),
       {
-        name: 'bundle-pdf-character-maps',
+        name: 'bundle-pdf-rendering-resources',
         apply: 'build',
         generateBundle() {
-          const directory = fileURLToPath(new URL('./node_modules/pdfjs-dist/cmaps/', import.meta.url));
-          for (const name of readdirSync(directory)) {
-            this.emitFile({ type: 'asset', fileName: 'pdf-cmaps/' + name, source: readFileSync(join(directory, name)) });
+          const packageDir = fileURLToPath(new URL('./node_modules/pdfjs-dist/', import.meta.url));
+          const cMaps = readdirSync(join(packageDir, 'cmaps'));
+          // The decoder directory also contains resources for the separate PDF scripting sandbox.
+          const imageDecoders = [
+            'openjpeg.wasm', 'openjpeg_nowasm_fallback.js', 'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG',
+            'jbig2.wasm', 'jbig2_nowasm_fallback.js', 'LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2',
+          ];
+          for (const [sourceDir, outputDir, names] of [
+            ['cmaps', 'pdf-cmaps', cMaps],
+            ['wasm', 'pdf-wasm', imageDecoders],
+          ] as const) {
+            for (const name of names) {
+              this.emitFile({
+                type: 'asset', fileName: `${outputDir}/${name}`, source: readFileSync(join(packageDir, sourceDir, name)),
+              });
+            }
           }
         },
       },

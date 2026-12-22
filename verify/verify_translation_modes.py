@@ -5,6 +5,7 @@ The upstream is a loopback HTTP server. The backend starts with an empty, isolat
 """
 
 import argparse
+import io
 import json
 import os
 import re
@@ -19,7 +20,10 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from verify_desktop_redesign import CHROME, nav
+from reportlab.pdfgen import canvas
+from verify_desktop_redesign import CHROME
+from verify_reader_retained import drag_text, translate
+from verify_reading_marks import open_pdf
 
 WORKSPACE = Path(__file__).resolve().parents[1]
 PROJECT = WORKSPACE / "academic-translator"
@@ -90,17 +94,18 @@ def main():
                 status = context.request.get(url + "/api/status").json()
                 assert (status["local_available"] and not status["api_key_configured"]
                         and status["base_url"] == endpoint), "expected local ready, zero keys and loopback API"
-                expect(page.get_by_text("本地翻译就绪", exact=True)).to_be_visible()
-                nav(page, "文本翻译").click()
-                panel = page.get_by_role("region", name="文本翻译")
-                editor = panel.locator("textarea")
-                editor.fill(TEXT)
-                editor.press("Control+Enter")
-                result = panel.locator(".whitespace-pre-wrap")
+                sample = io.BytesIO()
+                pdf = canvas.Canvas(sample, pagesize=(420, 330))
+                pdf.drawString(30, 260, TEXT)
+                pdf.save()
+                open_pdf(page, "Engine QA.pdf", sample.getvalue())
+                popup = translate(page, TEXT)
+                result = popup.locator(".whitespace-pre-wrap")
                 expect(result).to_contain_text("Figure 3", timeout=90_000)
                 translation = result.inner_text()
                 assert re.search(r"[\u4e00-\u9fff]", translation) and BrokenConnection.requests == 0
-                expect(panel.get_by_text(re.compile("^本地模型 · 翻译完成"))).to_be_visible()
+                expect(popup.get_by_text("本地译文", exact=True)).to_be_visible()
+                page.keyboard.press("Escape")
                 page.screenshot(path=qa / "local.png")
 
                 page.get_by_role("button", name="设置", exact=True).click()
@@ -116,10 +121,11 @@ def main():
                 page.get_by_role("button", name="设置", exact=True).click()
                 expect(dialog.get_by_role("radio", name=re.compile("DeepSeek API"))).to_be_checked()
                 dialog.get_by_role("button", name="完成", exact=True).click()
-                nav(page, "文本翻译").click()
-                editor.fill(TEXT)
-                editor.press("Control+Enter")
-                expect(panel.get_by_text(re.compile("^网络异常，已用本地模型"))).to_be_visible(timeout=90_000)
+                open_pdf(page, "Engine QA.pdf", sample.getvalue())
+                drag_text(page, TEXT)
+                page.get_by_role("button", name="翻译", exact=True).click()
+                expect(popup.get_by_text("本地模型翻译", exact=True)).to_be_visible(timeout=90_000)
+                expect(popup.get_by_role("button", name="重新翻译", exact=True)).to_be_enabled(timeout=90_000)
                 assert result.inner_text() == translation and PARTIAL not in result.inner_text()
                 assert BrokenConnection.requests == 1 and not errors
                 page.screenshot(path=qa / "fallback.png")

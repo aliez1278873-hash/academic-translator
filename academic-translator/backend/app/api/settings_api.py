@@ -50,6 +50,7 @@ def _build_status() -> ApiKeyStatus:
         persisted=api_key_store.is_persisted(),
         persist_available=persist_available,
         persist_error=persist_error,
+        delete_pending=api_key_store.is_delete_pending(),
         saved_at=api_key_store.saved_at(),
     )
 
@@ -78,9 +79,6 @@ async def put_api_key(payload: ApiKeyRequest) -> ApiKeyStatus:
         logger.warning(
             "API Key 无法加密保存，已降级为仅本次运行；原因：%s", reason
         )
-        # 确保至少保留在内存中
-        if not api_key_store.is_configured():
-            api_key_store.set_key(key, persist=False)
 
     return _build_status()
 
@@ -153,5 +151,4 @@ async def toggle_persist(
             "切换为「加密保存」失败，已保持仅本次运行；原因：%s",
             api_key_store.persistence_error() or "未知",
         )
-        api_key_store.set_key(current, persist=False)
     return _build_status()

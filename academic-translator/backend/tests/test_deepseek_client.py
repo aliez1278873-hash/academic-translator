@@ -81,7 +81,7 @@ def test_translate_sends_expected_payload_and_returns_text():
         )
 
     client = make_client(handler)
-    text, usage = run(client.translate("Hello world", doc_name="p.pdf", page_number=2))
+    text, usage = run(client.translate("Hello world"))
 
     assert text == "译文内容"
     assert usage["total_tokens"] == 150
@@ -103,8 +103,7 @@ def test_translate_sends_expected_payload_and_returns_text():
     assert body["messages"][0]["role"] == "system"
     assert "学术" in system_prompt
     assert "LaTeX" in system_prompt
-    # 用户消息包含文献定位
-    assert "p.pdf" in body["messages"][1]["content"]
+    assert "Hello world" in body["messages"][1]["content"]
 
 
 def test_translate_omits_context_when_absent():

@@ -26,7 +26,7 @@ class TranslateRequest(StrictModel):
 
     - `text`：待翻译的选中文本（必填）。
     - `context_before` / `context_after`：仅为消解歧义而提供的上下文，不会单独翻译。
-    - `doc_name` / `page_number`：用于历史记录与 Prompt 中的文献定位。
+    - `doc_name` / `page_number`：兼容旧客户端，翻译时忽略。
     """
 
     engine: Literal["api", "local"] = "api"
@@ -47,6 +47,17 @@ class TranslateRequest(StrictModel):
         if not value or not value.strip():
             raise ValueError("text 不能为空")
         return value
+
+
+class LayoutBlockRequest(TranslateRequest):
+    @field_validator("text")
+    @classmethod
+    def _unique_formula_ids(cls, text: str) -> str:
+        from app.utils.text import LAYOUT_FORMULA
+        ids = LAYOUT_FORMULA.findall(text)
+        if len(ids) != len(set(ids)) or "[[F" in LAYOUT_FORMULA.sub("", text):
+            raise ValueError("公式标识必须完整且唯一")
+        return text
 
 
 class TranslationUsage(StrictModel):
@@ -73,6 +84,11 @@ class TranslateResponse(StrictModel):
 
 
 # ---------------------------------------------------------------------------
+class LayoutBlockResponse(TranslateResponse):
+    # Strings are translated prose. Integers reference a local formula crop.
+    parts: list[str | int]
+
+
 # API Key
 # ---------------------------------------------------------------------------
 
@@ -107,6 +123,8 @@ class ApiKeyStatus(StrictModel):
     persist_available: bool = True
     #: 持久化不可用时的中文原因，可直接展示给用户
     persist_error: str = ""
+    #: 删除保存的密钥失败，可重试。
+    delete_pending: bool = False
     #: 保存时间（Unix 时间戳）
     saved_at: float | None = None
 

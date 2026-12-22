@@ -16,6 +16,8 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
+from app.config import get_settings
+
 
 @dataclass(frozen=True)
 class CacheEntry:
@@ -27,7 +29,7 @@ class CacheEntry:
 def make_cache_key(*parts: str) -> str:
     """对参与缓存的字段做稳定哈希。
 
-    参与字段：原文 + 上下文 + 文档标识 + 页码 + Prompt 版本 + 模型 + 目标语言。
+    调用方传入原文、上下文、版本、模型等影响译文的字段。
     这样修改 Prompt 版本后旧缓存会自动失效，不会返回过时译文。
     """
     hasher = hashlib.sha256()
@@ -103,4 +105,8 @@ class TranslationCache:
 
 
 #: 进程级单例
-translation_cache = TranslationCache()
+_settings = get_settings()
+translation_cache = TranslationCache(
+    max_entries=_settings.cache_max_entries,
+    ttl_seconds=_settings.cache_ttl_seconds,
+)
